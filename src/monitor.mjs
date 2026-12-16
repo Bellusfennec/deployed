@@ -198,8 +198,8 @@ export async function probeSystemd(cid, group, label, unit, { isPrimary = false 
   const active = p.ActiveState || '';
   const sub = p.SubState || '';
   const restarts = p.NRestarts || '';
-  if (active === 'active' && sub === 'running') {
-    return makeRes(cid, group, label, unit, true, 'ok', null, 'running');
+  if (active === 'active' && (sub === 'running' || sub === 'exited')) {
+    return makeRes(cid, group, label, unit, true, 'ok', null, sub);
   }
   if (active === 'inactive' && isPrimary) {
     return makeRes(cid, group, label, unit, false, 'muted', null, 'stopped');
@@ -252,7 +252,7 @@ export async function probeGateway() {
   }
 }
 
-export async function probeTls(host, port = 443, warnDays = 14) {
+export async function probeTls(host, port = 443, warnDays = 14, { sni } = {}) {
   const t0 = performance.now();
   return new Promise((resolve) => {
     let settled = false;
@@ -261,7 +261,7 @@ export async function probeTls(host, port = 443, warnDays = 14) {
       settled = true;
       resolve(val);
     };
-    const sock = tls.connect({ host, port, servername: host, rejectUnauthorized: true }, () => {
+    const sock = tls.connect({ host, port, servername: sni || host, rejectUnauthorized: true }, () => {
       const ms = Math.round(performance.now() - t0);
       try {
         const cert = sock.getPeerCertificate();
@@ -721,7 +721,7 @@ export class Monitor {
         this.#runCheckSpec({ ...spec, id: `${p.id}:${spec.id}`, rawId: spec.id }, 'local').then((r) => ({ ...r, rawId: spec.id })),
       );
       const tlsPromise = pm?.tls
-        ? probeTls(pm.tls.host, pm.tls.port ?? 443, pm.tls.warnDays ?? mon.tlsWarnDays ?? 14)
+        ? probeTls(pm.tls.host, pm.tls.port ?? 443, pm.tls.warnDays ?? mon.tlsWarnDays ?? 14, { sni: pm.tls.sni })
         : Promise.resolve(null);
       let publicHost = pm?.tls?.host || null;
       if (!publicHost && pm?.chain) {

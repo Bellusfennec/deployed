@@ -2454,6 +2454,7 @@ function settingsView(hdr) {
         { class: 'form-grid' },
         h('div', { class: 'form-row' }, h('label', null, t('tlsHost')), h('input', { type: 'text', value: tlsObj.host || '', placeholder: 'example.com', oninput: (e) => { const v = e.target.value.trim(); if (v) { tlsObj.host = v; pMon.tls = tlsObj; } else delete pMon.tls; } })),
         h('div', { class: 'form-row' }, h('label', null, t('tlsPort')), h('input', { type: 'number', value: String(tlsObj.port ?? 443), oninput: (e) => { tlsObj.port = Number(e.target.value) || 443; if (tlsObj.host) pMon.tls = tlsObj; } })),
+        h('div', { class: 'form-row' }, h('label', null, 'SNI (domain)'), h('input', { type: 'text', value: tlsObj.sni || '', placeholder: 'ischools.zarnitza.tech', oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.sni = v; else delete tlsObj.sni; if (tlsObj.host) pMon.tls = tlsObj; } })),
         h('div', { class: 'form-row' }, h('label', null, t('tlsWarnDays')), h('input', { type: 'number', min: '1', value: tlsObj.warnDays ?? '', placeholder: '14', oninput: (e) => { const n = Number(e.target.value); if (n > 0) { tlsObj.warnDays = n; if (tlsObj.host) pMon.tls = tlsObj; } else delete tlsObj.warnDays; } })),
       );
 

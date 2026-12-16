@@ -196,6 +196,7 @@ function normalizeProjectMonitor(raw, where, problems) {
       tls = {
         host: raw.tls.host.trim(),
         port: Number.isInteger(raw.tls.port) ? raw.tls.port : 443,
+        sni: isText(raw.tls.sni) ? raw.tls.sni.trim() : undefined,
         warnDays: Number.isInteger(raw.tls.warnDays) && raw.tls.warnDays > 0 ? raw.tls.warnDays : undefined,
       };
     }
@@ -205,7 +206,11 @@ function normalizeProjectMonitor(raw, where, problems) {
       if (chain[i].type === 'http' && chain[i].url?.startsWith('https://')) {
         try {
           const u = new URL(chain[i].url);
-          tls = { host: u.hostname, port: u.port ? Number(u.port) : 443 };
+          tls = {
+            host: u.hostname,
+            port: u.port ? Number(u.port) : 443,
+            sni: chain[i].sni || chain[i].hostHeader || undefined,
+          };
           break;
         } catch {
           /* ignore */

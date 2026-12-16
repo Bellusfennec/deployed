@@ -309,6 +309,23 @@ describe('http monitor insecure and hostHeader', () => {
     assert.equal(chk.insecure, true);
     assert.equal(chk.hostHeader, 'ischools.zarnitza.tech');
     assert.equal(chk.sni, 'ischools.zarnitza.tech');
+    assert.equal(cfg.projects[0].monitor.tls.host, '192.168.20.105');
+    assert.equal(cfg.projects[0].monitor.tls.port, 10500);
+    assert.equal(cfg.projects[0].monitor.tls.sni, 'ischools.zarnitza.tech');
+
+    const cfgExplicitTls = normalizeConfig({
+      auth: false,
+      projects: [
+        {
+          id: 'b',
+          repo: 'https://example.org/b.git',
+          steps: [{ run: 'true' }],
+          release: { dir: '/srv/b' },
+          monitor: { tls: { host: '192.168.20.105', port: 10500, sni: 'ischools.zarnitza.tech' } },
+        },
+      ],
+    });
+    assert.equal(cfgExplicitTls.projects[0].monitor.tls.sni, 'ischools.zarnitza.tech');
 
     let seenHost = '';
     const srv = createServer((req, res) => {
