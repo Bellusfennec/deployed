@@ -407,8 +407,8 @@ async function ensureSupplementaryGroupInUnit(serviceFile, groupName, log) {
   return true;
 }
 
-/** Collects exact sudo commands from project steps and controllable systemd units. */
-export function extractSudoCommands(config) {
+/** Collects exact sudo commands from project steps, controllable units, and safe web --fix-perms. */
+export function extractSudoCommands(config, { configPath = null, binPath = null, nodePath = process.execPath } = {}) {
   const cmds = new Set();
   const addCmd = (raw) => {
     const trimmed = raw.trim();
@@ -445,6 +445,13 @@ export function extractSudoCommands(config) {
       }
     }
   }
+  if (
+    typeof configPath === 'string' && configPath.startsWith('/') &&
+    typeof binPath === 'string' && binPath.startsWith('/') &&
+    typeof nodePath === 'string' && nodePath.startsWith('/')
+  ) {
+    cmds.add(`${nodePath} ${binPath} doctor --fix-perms --config ${configPath}`);
+  }
   return [...cmds];
 }
 
@@ -476,6 +483,10 @@ export async function fixAll(
     serviceUser = null,
     serviceFile = '/etc/systemd/system/deployed.service',
     sudoersFile = '/etc/sudoers.d/deployed',
+    configPath = null,
+    binPath = null,
+    nodePath = process.execPath,
+    permsOnly = false,
     log = console.log,
   } = {},
 ) {
@@ -571,7 +582,7 @@ export async function fixAll(
     }
   }
 
-  const sudoCmds = extractSudoCommands(config);
+  const sudoCmds = permsOnly ? [] : extractSudoCommands(config, { configPath, binPath, nodePath });
   if (sudoCmds.length > 0) {
     const tmpPath = `${sudoersFile}.${process.pid}.tmp`;
     try {
@@ -599,5 +610,27 @@ export async function fixAll(
     } catch (err) {
       log(`Note: could not restart deployed.service automatically (${err.message}). Run: sudo systemctl daemon-reload && sudo systemctl restart deployed`);
     }
+  }
+}
+
+/** Runs safe permission-only repair (`--fix-perms`) from the Web UI without touching sudoers. */
+export async function runWebDoctorFix(configPath, { binPath, nodePath = process.execPath } = {}) {
+  if (process.platform === 'win32') {
+    throw new Error('Automatic permission fix is only supported on Linux');
+  }
+  const id = currentIdentity();
+  const cmd = id.isRoot ? nodePath : 'sudo';
+  const args = id.isRoot
+    ? [binPath, 'doctor', '--fix-perms', '--config', configPath]
+    : ['-n', nodePath, binPath, 'doctor', '--fix-perms', '--config', configPath];
+  try {
+    const { stdout, stderr } = await execFileAsync(cmd, args, { timeout: 30_000, windowsHide: true });
+    return { ok: true, output: (stdout || stderr || '').trim() };
+  } catch (err) {
+    const msg = String(err.stderr || err.message || 'fix failed').trim();
+    if (/password is required|not allowed|a password/iu.test(msg)) {
+      throw new Error(`Run once on server to enable web fix: sudo deployed doctor --fix --config ${configPath}`);
+    }
+    throw new Error(msg.slice(0, 240));
   }
 }

@@ -249,6 +249,9 @@ const DICT = {
     branchUpToDate: 'up to date',
     branchBehind: 'update available',
     branchHeld: 'held after fail',
+    doctorFixPerms: 'Fix permissions',
+    doctorFixing: 'Fixing…',
+    doctorFixed: 'Permissions fixed',
   },
   ru: {
     title: 'Деплои',
@@ -500,6 +503,9 @@ const DICT = {
     branchUpToDate: 'актуально',
     branchBehind: 'есть коммит',
     branchHeld: 'отложен',
+    doctorFixPerms: 'Починить права',
+    doctorFixing: 'Исправляю…',
+    doctorFixed: 'Права исправлены',
   },
 };
 

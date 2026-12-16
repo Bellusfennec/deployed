@@ -178,4 +178,55 @@ describe('doctor diagnostics', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('extractSudoCommands adds safe --fix-perms rule and never --fix', () => {
+    const cfg = normalizeConfig({
+      auth: false,
+      projects: [{ id: 'app', repo: 'https://example.org/app.git', strategy: 'command', workdir: '/srv/app', steps: [{ run: 'true' }] }],
+    });
+    const cmds = extractSudoCommands(cfg, {
+      configPath: '/etc/deployed/deployed.json',
+      binPath: '/opt/deployed/bin/deployed.mjs',
+      nodePath: '/usr/bin/node',
+    });
+    assert.ok(cmds.includes('/usr/bin/node /opt/deployed/bin/deployed.mjs doctor --fix-perms --config /etc/deployed/deployed.json'));
+    assert.ok(!cmds.some((c) => c.includes(' --fix ')));
+  });
+
+  it('POST /api/doctor/fix invokes onDoctorFix and returns updated report', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deployed-doc-fix-api-'));
+    const cfg = normalizeConfig({
+      auth: false,
+      projects: [{ id: 'demo', repo: join(dir, 'missing-repo'), strategy: 'command', workdir: join(dir, 'work'), steps: [{ run: 'echo ok' }] }],
+    });
+    let called = false;
+    const app = createApp({
+      config: cfg,
+      scheduler: { list: async () => [], project: () => {} },
+      store: { readLog: () => ({ text: '', next: 0 }), loadRun: async () => null },
+      bus: new EventEmitter(),
+      webDir: join(process.cwd(), 'web'),
+      onDoctorFix: async () => {
+        called = true;
+        return { ok: true, output: 'fixed perms' };
+      },
+    });
+    await new Promise((res) => app.listen(0, '127.0.0.1', res));
+    try {
+      const { port } = app.address();
+      const resp = await fetch(`http://127.0.0.1:${port}/api/doctor/fix`, {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'deployed' },
+      });
+      assert.equal(resp.status, 200);
+      const body = await resp.json();
+      assert.equal(called, true);
+      assert.equal(body.ok, true);
+      assert.equal(body.output, 'fixed perms');
+      assert.equal(body.report.projects[0].id, 'demo');
+    } finally {
+      app.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

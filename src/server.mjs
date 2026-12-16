@@ -79,6 +79,7 @@ export function createApp({
   passwordHash = config.auth?.passwordHash,
   onConfigReload = null,
   onSelfUpdate = null,
+  onDoctorFix = null,
   log = () => {},
 }) {
   const files = new Map(
@@ -239,6 +240,7 @@ export function createApp({
         authEnabled,
         allowConfigEdit: Boolean(configPath && state.config.ui?.allowConfigEdit !== false),
         allowWebUpdate: Boolean(onSelfUpdate && state.config.selfUpdate?.allowWebUpdate !== false),
+        allowDoctorFix: Boolean(onDoctorFix),
         monitorEnabled: state.config.monitor?.enabled !== false,
         projects: state.config.projects.map((p) => ({
           id: p.id,
@@ -264,6 +266,15 @@ export function createApp({
     }
     if (path === '/api/doctor' && method === 'GET') {
       return json(res, 200, await diagnoseAll(state.config));
+    }
+    if (path === '/api/doctor/fix' && method === 'POST') {
+      if (!onDoctorFix) throw new HttpError(403, 'doctor fix disabled');
+      try {
+        const out = await onDoctorFix();
+        return json(res, 200, { ok: true, output: out?.output || '', report: await diagnoseAll(state.config) });
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
     }
 
     if (path === '/api/monitor/summary' && method === 'GET') {

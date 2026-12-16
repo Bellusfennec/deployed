@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { hashPassword } from '../src/auth.mjs';
 import { ConfigError, loadConfig, normalizeConfig, readRawConfig, saveRawConfig } from '../src/config.mjs';
-import { diagnoseAll, fixAll } from '../src/doctor.mjs';
+import { diagnoseAll, fixAll, runWebDoctorFix } from '../src/doctor.mjs';
 import { Monitor } from '../src/monitor.mjs';
 import { Scheduler } from '../src/scheduler.mjs';
 import { createApp } from '../src/server.mjs';
@@ -642,10 +642,18 @@ async function runSetPassword(configPath) {
 async function runDoctor(configPath) {
   const absPath = resolve(configPath);
   const config = await loadConfig(absPath);
-  if (process.argv.includes('--fix')) {
+  const fixFull = process.argv.includes('--fix');
+  const fixPerms = process.argv.includes('--fix-perms');
+  if (fixFull || fixPerms) {
     const user = option('--user', null);
-    await fixAll(config, { serviceUser: user });
-    console.log(`Done. Verify with: sudo -u ${user || 'deploy'} deployed doctor --config ${absPath}`);
+    await fixAll(config, {
+      serviceUser: user,
+      configPath: absPath,
+      binPath: join(root, 'bin', 'deployed.mjs'),
+      nodePath: process.execPath,
+      permsOnly: fixPerms && !fixFull,
+    });
+    if (fixFull) console.log(`Done. Verify with: sudo -u ${user || 'deploy'} deployed doctor --config ${absPath}`);
     return;
   }
   const report = await diagnoseAll(config);
@@ -740,6 +748,7 @@ async function serve(config, configPath) {
     webDir: join(root, 'web'),
     onConfigReload,
     onSelfUpdate,
+    onDoctorFix: () => runWebDoctorFix(configPath, { binPath: join(root, 'bin', 'deployed.mjs') }),
     log: say,
   });
 

@@ -791,6 +791,7 @@ function deployView(projectId, routeRunId, hdr) {
       'doctor',
       async () => {
         const rep = await api('doctor');
+        const reportSlot = h('div', null, renderDoctorReport(rep, { projectId }));
         const recheckBtn = h(
           'button',
           {
@@ -803,9 +804,33 @@ function deployView(projectId, routeRunId, hdr) {
           },
           t('doctorRun'),
         );
+        const fixBtn = meta?.allowDoctorFix
+          ? h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn primary',
+                onclick: async () => {
+                  fixBtn.disabled = true;
+                  fixBtn.textContent = t('doctorFixing');
+                  try {
+                    const res = await api('doctor/fix', { method: 'POST' });
+                    showToast(t('doctorFixed'), 'ok');
+                    reportSlot.replaceChildren(renderDoctorReport(res.report, { projectId }));
+                  } catch (err) {
+                    showToast(err.message, 'bad');
+                  } finally {
+                    fixBtn.disabled = false;
+                    fixBtn.textContent = t('doctorFixPerms');
+                  }
+                },
+              },
+              t('doctorFixPerms'),
+            )
+          : null;
         drawerBody.replaceChildren(
-          h('div', { class: 'subnav' }, recheckBtn),
-          renderDoctorReport(rep, { projectId }),
+          h('div', { class: 'subnav' }, h('div', { class: 'nav-actions' }, recheckBtn, fixBtn)),
+          reportSlot,
         );
       },
       { title: t('doctorTitle') },
@@ -827,11 +852,37 @@ function deployView(projectId, routeRunId, hdr) {
       return;
     }
     errBanner.dataset.kind = 'perm';
+    const bannerFixBtn = meta?.allowDoctorFix
+      ? h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn primary',
+            onclick: async () => {
+              bannerFixBtn.disabled = true;
+              bannerFixBtn.textContent = t('doctorFixing');
+              try {
+                await api('doctor/fix', { method: 'POST' });
+                showToast(t('doctorFixed'), 'ok');
+                errBanner.hidden = true;
+                delete errBanner.dataset.kind;
+              } catch (err) {
+                showToast(err.message, 'bad');
+              } finally {
+                bannerFixBtn.disabled = false;
+                bannerFixBtn.textContent = t('doctorFixPerms');
+              }
+            },
+          },
+          t('doctorFixPerms'),
+        )
+      : null;
     errBanner.replaceChildren(
       h('span', null, msg),
       h(
         'span',
         { class: 'err-actions' },
+        bannerFixBtn,
         h('button', { type: 'button', class: 'btn', onclick: openDoctorDrawer }, icon('sliders', 'ico-sm'), t('doctorBtn')),
         h(
           'button',
@@ -1730,10 +1781,38 @@ function settingsView(hdr) {
     },
     t('doctorRun'),
   );
+  const doctorFixBtn = meta?.allowDoctorFix
+    ? h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn primary',
+          onclick: async (e) => {
+            e.preventDefault();
+            doctorFixBtn.disabled = true;
+            doctorFixBtn.textContent = t('doctorFixing');
+            try {
+              const res = await api('doctor/fix', { method: 'POST' });
+              showToast(t('doctorFixed'), 'ok');
+              doctorBadge.className = `pill ${res.report.ok ? 'success' : 'failed'}`;
+              doctorBadge.textContent = res.report.ok ? t('doctorAllOk') : t('doctorIssues');
+              doctorBox.open = !res.report.ok;
+              doctorBody.replaceChildren(renderDoctorReport(res.report));
+            } catch (err) {
+              showToast(err.message, 'bad');
+            } finally {
+              doctorFixBtn.disabled = false;
+              doctorFixBtn.textContent = t('doctorFixPerms');
+            }
+          },
+        },
+        t('doctorFixPerms'),
+      )
+    : null;
   const doctorBox = h(
     'details',
     { class: 'doctor-box' },
-    h('summary', { class: 'doctor-summary' }, h('strong', null, t('doctorTitle')), doctorBadge, h('div', { class: 'nav-actions' }, doctorBtn)),
+    h('summary', { class: 'doctor-summary' }, h('strong', null, t('doctorTitle')), doctorBadge, h('div', { class: 'nav-actions' }, doctorFixBtn, doctorBtn)),
     doctorBody,
   );
 
