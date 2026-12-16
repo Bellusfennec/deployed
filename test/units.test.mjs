@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { probeHttp } from '../src/monitor.mjs';
 import { Run } from '../src/run.mjs';
 import { FailureLimiter, hashPassword, parseCookies, Sessions, verifyPassword } from '../src/auth.mjs';
 import { ConfigError, normalizeConfig, parseEnvFile } from '../src/config.mjs';
@@ -282,5 +284,49 @@ describe('passwords and sessions', () => {
   });
   it('reads cookies', () => {
     assert.deepEqual(parseCookies('a=1; deployed_session=x%20y'), { a: '1', deployed_session: 'x y' });
+  });
+});
+
+describe('http monitor insecure and hostHeader', () => {
+  it('preserves insecure, hostHeader, and sni in normalizeConfig and sends Host header in probeHttp', async () => {
+    const cfg = normalizeConfig({
+      auth: false,
+      projects: [
+        {
+          id: 'a',
+          repo: 'https://example.org/a.git',
+          steps: [{ run: 'true' }],
+          release: { dir: '/srv/a' },
+          monitor: {
+            chain: [
+              { id: 'proxy', type: 'http', url: 'https://192.168.20.105:10500/api/status', insecure: true, hostHeader: 'ischools.zarnitza.tech', sni: 'ischools.zarnitza.tech' },
+            ],
+          },
+        },
+      ],
+    });
+    const chk = cfg.projects[0].monitor.chain[0];
+    assert.equal(chk.insecure, true);
+    assert.equal(chk.hostHeader, 'ischools.zarnitza.tech');
+    assert.equal(chk.sni, 'ischools.zarnitza.tech');
+
+    let seenHost = '';
+    const srv = createServer((req, res) => {
+      seenHost = req.headers.host || '';
+      res.writeHead(200);
+      res.end('ok');
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    try {
+      const { port } = srv.address();
+      const res = await probeHttp('proxy', 'app', 'proxy', `http://127.0.0.1:${port}/api/status`, {
+        status: 200,
+        hostHeader: 'ischools.zarnitza.tech',
+      });
+      assert.equal(res.ok, true);
+      assert.equal(seenHost, 'ischools.zarnitza.tech');
+    } finally {
+      srv.close();
+    }
   });
 });

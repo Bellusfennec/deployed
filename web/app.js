@@ -1792,37 +1792,72 @@ function settingsView(hdr) {
       box.replaceChildren(
         ...list.map((c, idx) => {
           const targetVal = c.url || c.unit || c.host || c.command || '';
+          const isHttp = (c.type || 'http') === 'http';
           return h(
             'div',
-            { class: 'mini-row' },
+            { class: 'chk-edit-wrap' },
             h(
-              'select',
-              {
-                onchange: (e) => {
-                  c.type = e.target.value;
+              'div',
+              { class: 'mini-row' },
+              h(
+                'select',
+                {
+                  onchange: (e) => {
+                    c.type = e.target.value;
+                    draw();
+                  },
                 },
-              },
-              ...['http', 'systemd', 'tcp', 'dns', 'command'].map((tp) => h('option', { value: tp, selected: (c.type || 'http') === tp }, tp)),
+                ...['http', 'systemd', 'tcp', 'dns', 'command'].map((tp) => h('option', { value: tp, selected: (c.type || 'http') === tp }, tp)),
+              ),
+              h('input', { type: 'text', value: c.label || '', placeholder: 'label', oninput: (e) => { c.label = e.target.value; } }),
+              h('input', {
+                type: 'text',
+                value: targetVal,
+                placeholder: 'url / unit / host / cmd',
+                oninput: (e) => {
+                  const v = e.target.value;
+                  delete c.url;
+                  delete c.unit;
+                  delete c.host;
+                  delete c.command;
+                  const tp = c.type || 'http';
+                  if (tp === 'systemd') c.unit = v;
+                  else if (tp === 'tcp' || tp === 'dns') c.host = v;
+                  else if (tp === 'command') c.command = v;
+                  else c.url = v;
+                },
+              }),
+              h('button', { type: 'button', class: 'btn danger', onclick: () => { list.splice(idx, 1); draw(); } }, '×'),
             ),
-            h('input', { type: 'text', value: c.label || '', placeholder: 'label', oninput: (e) => { c.label = e.target.value; } }),
-            h('input', {
-              type: 'text',
-              value: targetVal,
-              placeholder: 'url / unit / host / cmd',
-              oninput: (e) => {
-                const v = e.target.value;
-                delete c.url;
-                delete c.unit;
-                delete c.host;
-                delete c.command;
-                const tp = c.type || 'http';
-                if (tp === 'systemd') c.unit = v;
-                else if (tp === 'tcp' || tp === 'dns') c.host = v;
-                else if (tp === 'command') c.command = v;
-                else c.url = v;
-              },
-            }),
-            h('button', { type: 'button', class: 'btn danger', onclick: () => { list.splice(idx, 1); draw(); } }, '×'),
+            isHttp
+              ? h(
+                  'div',
+                  { class: 'chk-http-opts' },
+                  h('input', {
+                    type: 'text',
+                    value: c.hostHeader || '',
+                    placeholder: 'Host / SNI (optional)',
+                    oninput: (e) => {
+                      const v = e.target.value.trim();
+                      if (v) c.hostHeader = v;
+                      else delete c.hostHeader;
+                    },
+                  }),
+                  h(
+                    'label',
+                    { class: 'form-check', title: 'curl -k (skip TLS cert verification)' },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: c.insecure === true,
+                      onchange: (e) => {
+                        if (e.target.checked) c.insecure = true;
+                        else delete c.insecure;
+                      },
+                    }),
+                    '-k (insecure TLS)',
+                  ),
+                )
+              : null,
           );
         }),
         h(

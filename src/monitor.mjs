@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
 import dns from 'node:dns/promises';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statfsSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
@@ -35,22 +37,74 @@ function makeRes(id, group, label, target, ok, state, ms, detail, extra = {}) {
   return { id, group, label, target, ok, state, ms, detail, ...extra };
 }
 
-export async function probeHttp(cid, group, label, url, { timeoutMs = 3500, status: expectedStatus, method = 'GET' } = {}) {
+function httpRequestOnce(url, { method = 'GET', timeoutMs = 3500, insecure = false, hostHeader, sni } = {}) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const isHttps = parsed.protocol === 'https:';
+    const lib = isHttps ? https : http;
+    const headers = {
+      'user-agent': 'deployed-monitor/1.0',
+      connection: 'close',
+      ...(hostHeader ? { host: hostHeader } : {}),
+    };
+    const reqOpts = {
+      method,
+      headers,
+      ...(isHttps
+        ? {
+            rejectUnauthorized: !insecure,
+            ...(sni || hostHeader ? { servername: sni || hostHeader } : {}),
+          }
+        : {}),
+    };
+    const req = lib.request(parsed, reqOpts, (res) => {
+      res.resume();
+      res.on('end', () => resolve({ status: res.statusCode ?? 0 }));
+      res.on('error', reject);
+    });
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+export async function probeHttp(
+  cid,
+  group,
+  label,
+  url,
+  { timeoutMs = 3500, status: expectedStatus, method = 'GET', insecure = false, hostHeader, sni } = {},
+) {
   const t0 = performance.now();
   try {
-    const resp = await fetch(url, {
-      method,
-      redirect: 'manual',
-      headers: { 'user-agent': 'deployed-monitor/1.0', connection: 'close' },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    await resp.arrayBuffer().catch(() => {});
-    const ms = Math.round(performance.now() - t0);
-    if (method === 'HEAD' && (resp.status === 405 || resp.status === 501)) {
-      return probeHttp(cid, group, label, url, { timeoutMs, status: expectedStatus, method: 'GET' });
+    let respStatus;
+    if (insecure || hostHeader || sni) {
+      const res = await httpRequestOnce(url, { method, timeoutMs, insecure, hostHeader, sni });
+      respStatus = res.status;
+    } else {
+      const resp = await fetch(url, {
+        method,
+        redirect: 'manual',
+        headers: { 'user-agent': 'deployed-monitor/1.0', connection: 'close' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      await resp.arrayBuffer().catch(() => {});
+      respStatus = resp.status;
     }
-    const isOk = expectedStatus !== undefined ? resp.status === expectedStatus : resp.status >= 100 && resp.status < 500;
-    return makeRes(cid, group, label, url, isOk, isOk ? 'ok' : 'bad', ms, `HTTP ${resp.status}`);
+    const ms = Math.round(performance.now() - t0);
+    if (method === 'HEAD' && (respStatus === 405 || respStatus === 501)) {
+      return probeHttp(cid, group, label, url, { timeoutMs, status: expectedStatus, method: 'GET', insecure, hostHeader, sni });
+    }
+    const isOk = expectedStatus !== undefined ? respStatus === expectedStatus : respStatus >= 100 && respStatus < 500;
+    return makeRes(cid, group, label, url, isOk, isOk ? 'ok' : 'bad', ms, `HTTP ${respStatus}`);
   } catch (err) {
     const ms = Math.round(performance.now() - t0);
     return makeRes(cid, group, label, url, false, 'bad', ms, shortErr(err));
@@ -614,6 +668,9 @@ export class Monitor {
         timeoutMs: spec.timeoutMs ?? 3500,
         status: spec.status,
         method: spec.method ?? 'GET',
+        insecure: spec.insecure === true,
+        hostHeader: spec.hostHeader,
+        sni: spec.sni,
       });
     }
     if (spec.type === 'tcp') return probeTcp(spec.id, group, spec.label, spec.host, spec.ports, { timeoutMs: spec.timeoutMs ?? 2000 });

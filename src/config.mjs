@@ -172,6 +172,9 @@ function normalizeChecks(raw, where, problems) {
         status: Number.isInteger(c.status) ? c.status : undefined,
         method: isText(c.method) ? c.method.toUpperCase() : 'GET',
         timeoutMs: Number.isFinite(c.timeoutMs) && c.timeoutMs > 0 ? c.timeoutMs : undefined,
+        insecure: c.insecure === true,
+        hostHeader: isText(c.hostHeader) ? c.hostHeader.trim() : undefined,
+        sni: isText(c.sni) ? c.sni.trim() : undefined,
         critical: c.critical !== false,
       };
     })
