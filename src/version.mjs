@@ -37,13 +37,21 @@ export function computeCodeSha(root) {
 }
 
 export async function getCodeVersion(root) {
+  let base = '1.0';
+  try {
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    const m = /^(\d+\.\d+)/u.exec(pkg.version || '');
+    if (m) base = m[1];
+  } catch {
+    /* default 1.0 */
+  }
   try {
     const [{ stdout: count }, { stdout: short }] = await Promise.all([
       execFileAsync('git', ['-c', 'safe.directory=*', '-C', root, 'rev-list', '--count', 'HEAD'], { timeout: 5000, windowsHide: true }),
       execFileAsync('git', ['-c', 'safe.directory=*', '-C', root, 'log', '-1', '--format=%h'], { timeout: 5000, windowsHide: true }),
     ]);
     const c = count.trim();
-    if (/^\d+$/u.test(c)) return { version: `1.${c}`, hash: short.trim() };
+    if (/^\d+$/u.test(c)) return { version: `${base}.${c}`, hash: short.trim() };
   } catch {
     /* fallback to package.json */
   }
