@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { FailureLimiter, parseCookies, Sessions, verifyPassword } from './auth.mjs';
 import { readRawConfig, saveRawConfig } from './config.mjs';
+import { diagnoseAll } from './doctor.mjs';
 import { Conflict, NotFound } from './scheduler.mjs';
 import { FINISHED } from './run.mjs';
 import { controlUnit, getUnitJournal, getUnitStatus, readLogFile, resolveLogs, resolveUnits } from './units.mjs';
@@ -260,6 +261,9 @@ export function createApp({
 
     if (path === '/api/daemon/log' && method === 'GET') {
       return json(res, 200, { lines: daemonLog ? daemonLog.list() : [] });
+    }
+    if (path === '/api/doctor' && method === 'GET') {
+      return json(res, 200, await diagnoseAll(state.config));
     }
 
     if (path === '/api/monitor/summary' && method === 'GET') {

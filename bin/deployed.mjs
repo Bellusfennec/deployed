@@ -5,6 +5,7 @@
 //   deployed check [--config deployed.json]         validate the configuration and exit
 //   deployed init  [--config deployed.json]         interactive setup wizard
 //   deployed set-password [--config deployed.json]  set or change admin password
+//   deployed doctor [--config deployed.json] [--fix]  check (or fix) permissions, git & sudo
 //   deployed update                                 pull latest deployed and restart service
 //   deployed hash-password                          print a password hash for auth.passwordHash
 import { execFile, spawn } from 'node:child_process';
@@ -17,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { hashPassword } from '../src/auth.mjs';
 import { ConfigError, loadConfig, normalizeConfig, readRawConfig, saveRawConfig } from '../src/config.mjs';
+import { diagnoseAll, fixAll } from '../src/doctor.mjs';
 import { Monitor } from '../src/monitor.mjs';
 import { Scheduler } from '../src/scheduler.mjs';
 import { createApp } from '../src/server.mjs';
@@ -637,6 +639,28 @@ async function runSetPassword(configPath) {
   }
 }
 
+async function runDoctor(configPath) {
+  const absPath = resolve(configPath);
+  const config = await loadConfig(absPath);
+  if (process.argv.includes('--fix')) {
+    const user = option('--user', null);
+    await fixAll(config, { serviceUser: user });
+    console.log(`Done. Verify with: sudo -u ${user || 'deploy'} deployed doctor --config ${absPath}`);
+    return;
+  }
+  const report = await diagnoseAll(config);
+  console.log(`Running as user: ${report.user}${report.uid !== null ? ` (uid=${report.uid})` : ''}`);
+  for (const proj of report.projects) {
+    console.log(`\n[${proj.id}] ${proj.name}`);
+    for (const c of proj.checks) {
+      const tag = c.ok ? '[OK]' : c.level === 'warn' ? '[WARN]' : '[FAIL]';
+      console.log(`  ${tag} ${c.label}: ${c.detail}`);
+      if (!c.ok && c.fix) console.log(`         fix: ${c.fix}`);
+    }
+  }
+  if (!report.ok) process.exit(1);
+}
+
 async function runUpdate() {
   console.log(`Updating deployed in ${root}...`);
   const gitOpts = { timeout: 60_000, windowsHide: true };
@@ -768,8 +792,12 @@ async function main() {
     await runUpdate();
     return;
   }
+  if (command === 'doctor') {
+    await runDoctor(configPath);
+    return;
+  }
   if (command !== 'serve' && command !== 'check') {
-    console.error('usage: deployed serve|check|init|set-password [--config deployed.json] | deployed update | deployed hash-password');
+    console.error('usage: deployed serve|check|init|set-password|doctor [--config deployed.json] | deployed update | deployed hash-password');
     process.exit(2);
   }
   const config = await loadConfig(configPath);

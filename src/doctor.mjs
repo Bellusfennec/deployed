@@ -1,0 +1,469 @@
+import { execFile } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
+import { access, chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { userInfo } from 'node:os';
+import { dirname, join, parse, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { remoteHead } from './git.mjs';
+
+const execFileAsync = promisify(execFile);
+
+/** Current process OS identity (safe on Windows where getuid/getgid do not exist). */
+export function currentIdentity() {
+  let user = 'unknown';
+  try {
+    user = userInfo().username || 'unknown';
+  } catch {
+    user = process.env.USER || process.env.USERNAME || 'unknown';
+  }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const gid = typeof process.getgid === 'function' ? process.getgid() : null;
+  return { user, uid, gid, isRoot: uid === 0 };
+}
+
+/** Distinguish missing paths from permission errors instead of collapsing both to false. */
+export async function probePath(target, mode = fsConstants.F_OK) {
+  try {
+    await access(target, mode);
+    return 'ok';
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return 'missing';
+    if (error?.code === 'EACCES' || error?.code === 'EPERM') return 'denied';
+    return 'error';
+  }
+}
+
+function ancestorChain(targetPath) {
+  const abs = resolve(targetPath);
+  const { root } = parse(abs);
+  const chain = [];
+  let cur = abs;
+  while (cur && cur !== root) {
+    chain.push(cur);
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  if (root) chain.push(root);
+  return chain.reverse();
+}
+
+/**
+ * Checks whether the current user can traverse every existing ancestor of `targetDir`
+ * and access/write `targetDir` (or its nearest existing parent if `targetDir` does not exist yet).
+ */
+export async function diagnosePathAccess(targetDir, { needWrite = true } = {}) {
+  const identity = currentIdentity();
+  const abs = resolve(targetDir);
+  const ancestors = ancestorChain(dirname(abs));
+
+  for (const dir of ancestors) {
+    const exists = await probePath(dir, fsConstants.F_OK);
+    if (exists === 'missing') break;
+    if (exists === 'denied') {
+      return {
+        ok: false,
+        code: 'EACCES',
+        blockedPath: dir,
+        ...identity,
+        message: `permission denied accessing ${dir} as user "${identity.user}"`,
+        fixCmd: `sudo deployed doctor --fix (or: sudo chmod o+x "${dir}")`,
+      };
+    }
+    const execOk = await probePath(dir, fsConstants.X_OK);
+    if (execOk === 'denied') {
+      return {
+        ok: false,
+        code: 'EACCES',
+        blockedPath: dir,
+        ...identity,
+        message: `permission denied traversing ${dir} as user "${identity.user}"`,
+        fixCmd: `sudo deployed doctor --fix (or: sudo chmod o+x "${dir}")`,
+      };
+    }
+  }
+
+  const targetState = await probePath(abs, fsConstants.F_OK);
+  if (targetState === 'denied') {
+    return {
+      ok: false,
+      code: 'EACCES',
+      blockedPath: abs,
+      ...identity,
+      message: `permission denied accessing ${abs} as user "${identity.user}"`,
+      fixCmd: 'sudo deployed doctor --fix',
+    };
+  }
+
+  if (targetState === 'ok') {
+    const mode = needWrite ? fsConstants.R_OK | fsConstants.W_OK | fsConstants.X_OK : fsConstants.R_OK | fsConstants.X_OK;
+    const rwOk = await probePath(abs, mode);
+    if (rwOk === 'denied') {
+      return {
+        ok: false,
+        code: 'EACCES',
+        blockedPath: abs,
+        ...identity,
+        message: `user "${identity.user}" lacks ${needWrite ? 'read/write' : 'read'} access to ${abs}`,
+        fixCmd: 'sudo deployed doctor --fix',
+      };
+    }
+    return { ok: true, code: 'OK', exists: true, ...identity };
+  }
+
+  // Target does not exist yet: check the nearest existing parent for write+exec access.
+  let nearestParent = dirname(abs);
+  while (nearestParent) {
+    const parentState = await probePath(nearestParent, fsConstants.F_OK);
+    if (parentState === 'ok') {
+      const writeMode = needWrite ? fsConstants.W_OK | fsConstants.X_OK : fsConstants.X_OK;
+      const canWrite = await probePath(nearestParent, writeMode);
+      if (canWrite === 'denied') {
+        return {
+          ok: false,
+          code: 'EACCES',
+          blockedPath: nearestParent,
+          ...identity,
+          message: `user "${identity.user}" cannot create ${abs} (no write access to ${nearestParent})`,
+          fixCmd: 'sudo deployed doctor --fix',
+        };
+      }
+      return { ok: true, code: 'ENOENT', exists: false, ...identity };
+    }
+    if (parentState === 'denied') {
+      return {
+        ok: false,
+        code: 'EACCES',
+        blockedPath: nearestParent,
+        ...identity,
+        message: `permission denied accessing ${nearestParent} as user "${identity.user}"`,
+        fixCmd: `sudo deployed doctor --fix (or: sudo chmod o+x "${nearestParent}")`,
+      };
+    }
+    const next = dirname(nearestParent);
+    if (next === nearestParent) break;
+    nearestParent = next;
+  }
+
+  return { ok: true, code: 'ENOENT', exists: false, ...identity };
+}
+
+function projectNeedsSudo(project) {
+  const stepLists = [project.preDeploy, project.steps, project.postDeploy, project.rollbackSteps];
+  const hasSudoStep = stepLists.some((list) =>
+    (list ?? []).some((s) => typeof s?.run === 'string' && /(?:^|\s|&&|;|\|)sudo\s/u.test(s.run)),
+  );
+  const hasControlUnit = (project.units ?? []).some((u) => u?.allowControl === true);
+  return hasSudoStep || hasControlUnit;
+}
+
+/** Runs filesystem, git remote, and sudo readiness checks for a single project. */
+export async function diagnoseProject(project) {
+  const checks = [];
+
+  if (project.strategy === 'command') {
+    const dir = project.workdir;
+    const diag = await diagnosePathAccess(dir, { needWrite: true });
+    if (!diag.ok) {
+      checks.push({
+        id: 'workdir',
+        label: 'workdir',
+        ok: false,
+        level: 'bad',
+        detail: diag.message,
+        fix: diag.fixCmd,
+      });
+    } else if (!diag.exists) {
+      checks.push({
+        id: 'workdir',
+        label: 'workdir',
+        ok: true,
+        level: 'ok',
+        detail: `${dir} (will be cloned on first deploy)`,
+      });
+    } else {
+      const gitDir = join(dir, '.git');
+      const gitProbe = await probePath(gitDir, fsConstants.R_OK | fsConstants.W_OK | fsConstants.X_OK);
+      if (gitProbe === 'denied') {
+        checks.push({
+          id: 'workdir',
+          label: 'workdir',
+          ok: false,
+          level: 'bad',
+          detail: `user "${diag.user}" lacks read/write access to ${gitDir}`,
+          fix: 'sudo deployed doctor --fix',
+        });
+      } else if (gitProbe === 'missing') {
+        checks.push({
+          id: 'workdir',
+          label: 'workdir',
+          ok: true,
+          level: 'ok',
+          detail: `${dir} (.git missing; will be cloned on first deploy)`,
+        });
+      } else {
+        const gitCfg = join(gitDir, 'config');
+        const cfgProbe = await probePath(gitCfg, fsConstants.R_OK | fsConstants.W_OK);
+        if (cfgProbe === 'denied') {
+          checks.push({
+            id: 'workdir',
+            label: 'workdir',
+            ok: false,
+            level: 'bad',
+            detail: `user "${diag.user}" cannot write ${gitCfg} (git lock/fetch will fail)`,
+            fix: 'sudo deployed doctor --fix',
+          });
+        } else {
+          checks.push({
+            id: 'workdir',
+            label: 'workdir',
+            ok: true,
+            level: 'ok',
+            detail: `${dir} (accessible)`,
+          });
+        }
+      }
+    }
+  } else {
+    const dir = project.release?.dir;
+    const diag = await diagnosePathAccess(dir, { needWrite: true });
+    checks.push({
+      id: 'release_dir',
+      label: 'release.dir',
+      ok: diag.ok,
+      level: diag.ok ? 'ok' : 'bad',
+      detail: diag.ok ? `${dir} (${diag.exists ? 'accessible' : 'will be created'})` : diag.message,
+      ...(diag.ok ? {} : { fix: diag.fixCmd }),
+    });
+  }
+
+  try {
+    const sha = await remoteHead(project);
+    checks.push({
+      id: 'git_remote',
+      label: 'git remote',
+      ok: true,
+      level: 'ok',
+      detail: `${project.branch} @ ${sha.slice(0, 7)}`,
+    });
+  } catch (err) {
+    checks.push({
+      id: 'git_remote',
+      label: 'git remote',
+      ok: false,
+      level: 'bad',
+      detail: err.message,
+      fix: 'Verify git credentials (~deploy/.git-credentials) or sshKey in config',
+    });
+  }
+
+  if (projectNeedsSudo(project)) {
+    const id = currentIdentity();
+    if (process.platform === 'win32' || id.isRoot) {
+      checks.push({
+        id: 'sudo',
+        label: 'sudo',
+        ok: true,
+        level: 'ok',
+        detail: id.isRoot ? 'running as root' : 'skipped on Windows',
+      });
+    } else {
+      try {
+        await execFileAsync('sudo', ['-n', '-l'], { timeout: 5000, windowsHide: true });
+        checks.push({
+          id: 'sudo',
+          label: 'sudo',
+          ok: true,
+          level: 'ok',
+          detail: 'sudo -n available',
+        });
+      } catch {
+        checks.push({
+          id: 'sudo',
+          label: 'sudo',
+          ok: false,
+          level: 'warn',
+          detail: 'non-interactive sudo (-n) is not permitted for this user',
+          fix: 'Add NOPASSWD rules to /etc/sudoers.d/deployed for this user',
+        });
+      }
+    }
+  }
+
+  return {
+    id: project.id,
+    name: project.name,
+    ok: checks.every((c) => c.ok),
+    checks,
+  };
+}
+
+/** Runs diagnostics across every configured project. */
+export async function diagnoseAll(config) {
+  const identity = currentIdentity();
+  const projects = await Promise.all((config.projects ?? []).map((p) => diagnoseProject(p)));
+  return {
+    ...identity,
+    ok: projects.every((p) => p.ok),
+    projects,
+  };
+}
+
+async function detectServiceUser(explicitUser, serviceFile) {
+  if (explicitUser) return explicitUser;
+  try {
+    const text = await readFile(serviceFile, 'utf8');
+    const m = /^User=(.+)$/mu.exec(text);
+    if (m?.[1]?.trim()) return m[1].trim();
+  } catch {
+    /* ignore missing service file */
+  }
+  return 'deploy';
+}
+
+async function resolveUserDetails(user) {
+  const { stdout: uidOut } = await execFileAsync('id', ['-u', user], { timeout: 5000 });
+  const { stdout: gidOut } = await execFileAsync('id', ['-g', user], { timeout: 5000 });
+  const { stdout: passwdOut } = await execFileAsync('getent', ['passwd', user], { timeout: 5000 });
+  const fields = passwdOut.trim().split(':');
+  return {
+    user,
+    uid: Number(uidOut.trim()),
+    gid: Number(gidOut.trim()),
+    home: fields[5] || `/home/${user}`,
+  };
+}
+
+async function ensureSupplementaryGroupInUnit(serviceFile, groupName, log) {
+  let content;
+  try {
+    content = await readFile(serviceFile, 'utf8');
+  } catch {
+    return false;
+  }
+  const lines = content.split(/\r?\n/u);
+  const idx = lines.findIndex((l) => /^SupplementaryGroups=/u.test(l));
+  if (idx !== -1) {
+    const existing = lines[idx].slice('SupplementaryGroups='.length).trim().split(/\s+/u).filter(Boolean);
+    if (existing.includes(groupName)) return false;
+    lines[idx] = `SupplementaryGroups=${[...existing, groupName].join(' ')}`;
+  } else {
+    const svcIdx = lines.findIndex((l) => /^\[Service\]$/u.test(l.trim()));
+    if (svcIdx === -1) return false;
+    lines.splice(svcIdx + 1, 0, `SupplementaryGroups=${groupName}`);
+  }
+  await writeFile(serviceFile, lines.join('\n'), 'utf8');
+  log(`Updated ${serviceFile}: added ${groupName} to SupplementaryGroups`);
+  return true;
+}
+
+/**
+ * Repairs common Linux permission issues for `deployed`:
+ * - traverses ancestors of command workdirs (+x for others if blocked)
+ * - adds the service user to the workdir's writable group if needed
+ * - adds workdir to git safe.directory for the service user
+ * - creates release.dir for releases projects if missing
+ */
+export async function fixAll(config, { serviceUser = null, serviceFile = '/etc/systemd/system/deployed.service', log = console.log } = {}) {
+  const id = currentIdentity();
+  if (process.platform === 'win32' || !id.isRoot) {
+    throw new Error('Run with sudo: sudo deployed doctor --fix');
+  }
+  const targetUser = await detectServiceUser(serviceUser, serviceFile);
+  const details = await resolveUserDetails(targetUser);
+  log(`Fixing permissions for service user "${details.user}" (uid=${details.uid}, gid=${details.gid})...`);
+
+  let needsRestart = false;
+
+  for (const project of config.projects ?? []) {
+    if (project.strategy === 'command' && project.workdir) {
+      const workdir = resolve(project.workdir);
+      for (const ancestor of ancestorChain(dirname(workdir))) {
+        let st;
+        try {
+          st = await stat(ancestor);
+        } catch {
+          break;
+        }
+        if (st.uid !== details.uid && (st.mode & 0o001) === 0) {
+          const nextMode = (st.mode & 0o7777) | 0o001;
+          await chmod(ancestor, nextMode);
+          log(`chmod o+x ${ancestor}`);
+        }
+      }
+
+      let st = null;
+      try {
+        st = await stat(workdir);
+      } catch {
+        st = null;
+      }
+
+      let resolvedGroupName = null;
+      if (st && st.uid !== details.uid && st.gid !== details.gid && (st.mode & 0o020) !== 0) {
+        try {
+          const { stdout: grpLine } = await execFileAsync('getent', ['group', String(st.gid)], { timeout: 5000 });
+          const groupName = grpLine.trim().split(':')[0];
+          if (groupName) {
+            resolvedGroupName = groupName;
+            await execFileAsync('usermod', ['-aG', groupName, details.user], { timeout: 5000 });
+            log(`Added ${details.user} to group ${groupName} (for ${workdir})`);
+            needsRestart = true;
+            if (await ensureSupplementaryGroupInUnit(serviceFile, groupName, log)) {
+              needsRestart = true;
+            }
+          }
+        } catch (err) {
+          log(`Warning: could not add ${details.user} to gid ${st.gid}: ${err.message}`);
+        }
+      }
+
+      const gitDir = join(workdir, '.git');
+      if (st && (await probePath(gitDir, fsConstants.F_OK)) === 'ok') {
+        if (st.gid !== 0 && (st.uid !== details.uid || st.gid !== details.gid) && resolvedGroupName) {
+          await execFileAsync('chgrp', ['-R', resolvedGroupName, gitDir], { timeout: 30_000 });
+          await execFileAsync('chmod', ['-R', 'g+rwX', gitDir], { timeout: 30_000 });
+          await execFileAsync('find', [gitDir, '-type', 'd', '-exec', 'chmod', 'g+s', '{}', '+'], { timeout: 30_000 });
+          log(`Repaired group permissions (${resolvedGroupName}) on ${gitDir}`);
+        } else {
+          await execFileAsync('chown', ['-R', `${details.uid}:${details.gid}`, gitDir], { timeout: 30_000 });
+          await execFileAsync('chmod', ['-R', 'u+rwX', gitDir], { timeout: 30_000 });
+          log(`Repaired ownership/permissions on ${gitDir}`);
+        }
+      }
+
+      const gitEnv = { ...process.env, HOME: details.home };
+      const gitOpts = { uid: details.uid, gid: details.gid, env: gitEnv, timeout: 10_000 };
+      let safeList = [];
+      try {
+        const { stdout } = await execFileAsync('git', ['config', '--global', '--get-all', 'safe.directory'], gitOpts);
+        safeList = stdout.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean);
+      } catch {
+        /* exit code 1 when safe.directory is unset */
+      }
+      if (!safeList.includes(workdir) && !safeList.includes('*')) {
+        await execFileAsync('git', ['config', '--global', '--add', 'safe.directory', workdir], gitOpts);
+        log(`Added git safe.directory ${workdir} for ${details.user}`);
+      }
+    } else if (project.strategy === 'releases' && project.release?.dir) {
+      const dir = resolve(project.release.dir);
+      const existed = (await probePath(dir, fsConstants.F_OK)) === 'ok';
+      if (!existed) {
+        await mkdir(dir, { recursive: true });
+        const { chown } = await import('node:fs/promises');
+        await chown(dir, details.uid, details.gid);
+        log(`Created ${dir} owned by ${details.user}`);
+      }
+    }
+  }
+
+  if (needsRestart) {
+    try {
+      await execFileAsync('systemctl', ['daemon-reload'], { timeout: 15_000 });
+      await execFileAsync('systemctl', ['restart', 'deployed'], { timeout: 15_000 });
+      log('Reloaded systemd and restarted deployed.service.');
+    } catch (err) {
+      log(`Note: could not restart deployed.service automatically (${err.message}). Run: sudo systemctl daemon-reload && sudo systemctl restart deployed`);
+    }
+  }
+}

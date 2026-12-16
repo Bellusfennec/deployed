@@ -36,6 +36,7 @@
     "start": "node bin/deployed.mjs serve",
     "check": "node bin/deployed.mjs check",
     "init": "node bin/deployed.mjs init",
+    "doctor": "node bin/deployed.mjs doctor",
     "update": "node bin/deployed.mjs update",
     "test": "node --test --test-concurrency=1 \"test/*.test.mjs\""
   }

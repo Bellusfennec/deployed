@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { diagnosePathAccess, probePath } from './doctor.mjs';
 
 const run = promisify(execFile);
 const SHA = /^[0-9a-f]{40}$/u;
@@ -23,7 +24,7 @@ export function gitEnv(project) {
 /** Runs git; a failure carries git's own words (stderr), not Node's wrapper. */
 export async function git(project, args, { cwd, timeoutMs = 120_000 } = {}) {
   try {
-    const { stdout } = await run('git', args, {
+    const { stdout } = await run('git', ['-c', 'safe.directory=*', ...args], {
       cwd,
       env: gitEnv(project),
       timeout: timeoutMs,
@@ -33,7 +34,10 @@ export async function git(project, args, { cwd, timeoutMs = 120_000 } = {}) {
     return stdout.trim();
   } catch (error) {
     const detail = String(error.stderr || error.message).trim().split('\n').slice(-3).join(' | ');
-    throw new Error(`git ${args[0]} failed: ${detail}`);
+    const hint = /permission denied|could not lock|dubious ownership/iu.test(detail)
+      ? ' (run "sudo deployed doctor --fix")'
+      : '';
+    throw new Error(`git ${args[0]} failed: ${detail}${hint}`);
   }
 }
 
@@ -151,10 +155,25 @@ export async function checkoutRelease(project, mirrorDir, dir, sha) {
 /** Command strategy: one persistent clone, moved to the commit (cloned on first use). */
 export async function syncWorkdir(project, sha) {
   const dir = project.workdir;
-  if (!(await exists(join(dir, '.git')))) {
+  const gitDirState = await probePath(join(dir, '.git'));
+  if (gitDirState === 'denied') {
+    const diag = await diagnosePathAccess(dir, { needWrite: true });
+    throw new Error(diag.message);
+  }
+  if (gitDirState === 'missing') {
+    const diag = await diagnosePathAccess(dir, { needWrite: true });
+    if (!diag.ok) throw new Error(diag.message);
     await git(project, ['clone', '--quiet', project.repo, dir], { timeoutMs: 600_000 });
   }
-  await git(project, ['remote', 'set-url', 'origin', project.repo], { cwd: dir });
+  let currentUrl = null;
+  try {
+    currentUrl = await git(project, ['remote', 'get-url', 'origin'], { cwd: dir });
+  } catch {
+    /* origin may not exist yet */
+  }
+  if (currentUrl !== project.repo) {
+    await git(project, ['remote', 'set-url', 'origin', project.repo], { cwd: dir });
+  }
   await git(project, ['fetch', '--quiet', 'origin', project.branch], { cwd: dir, timeoutMs: 600_000 });
   const target = sha ?? (await git(project, ['rev-parse', 'FETCH_HEAD'], { cwd: dir }));
   await git(project, ['checkout', '--quiet', '--force', '-B', project.branch, target], { cwd: dir });

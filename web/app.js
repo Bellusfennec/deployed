@@ -617,6 +617,66 @@ function deployView(projectId, routeRunId, hdr) {
     }
   }
 
+  function openDoctorDrawer() {
+    toggleDrawer('doctor', async () => {
+      const rep = await api('doctor');
+      const recheckBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn',
+          onclick: () => {
+            drawerMode = null;
+            openDoctorDrawer();
+          },
+        },
+        t('doctorRun'),
+      );
+      drawer.replaceChildren(
+        h('div', { class: 'subnav' }, h('strong', null, t('doctorTitle')), recheckBtn),
+        renderDoctorReport(rep, { projectId }),
+      );
+    });
+  }
+
+  function updatePermBanner(run, project) {
+    const msg =
+      run?.status === 'failed' && /permission denied|could not lock|dubious ownership|sudo/iu.test(run.note || '')
+        ? run.note
+        : /permission denied|could not lock|dubious ownership/iu.test(project?.checkError || '')
+          ? project.checkError
+          : null;
+    if (!msg) {
+      if (errBanner.dataset.kind === 'perm') {
+        errBanner.hidden = true;
+        delete errBanner.dataset.kind;
+      }
+      return;
+    }
+    errBanner.dataset.kind = 'perm';
+    errBanner.replaceChildren(
+      h('span', null, msg),
+      h(
+        'span',
+        { class: 'err-actions' },
+        h('button', { type: 'button', class: 'btn', onclick: openDoctorDrawer }, icon('sliders', 'ico-sm'), t('doctorBtn')),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn',
+            onclick: () => {
+              navigator.clipboard?.writeText('sudo deployed doctor --fix').then(() => showToast(t('copied'), 'ok')).catch(() => {});
+            },
+          },
+          icon('copy', 'ico-sm'),
+          'sudo deployed doctor --fix',
+        ),
+      ),
+    );
+    errBanner.hidden = false;
+  }
+
   function drawPipeline(run) {
     pipeSlot.replaceChildren(
       pipelineView(run, {
@@ -646,6 +706,7 @@ function deployView(projectId, routeRunId, hdr) {
       logView.setSteps(run.steps);
       drawPipeline(run);
       const finished = ['success', 'failed', 'cancelled'].includes(run.status);
+      updatePermBanner(run, latest);
       if (finished) {
         const { text } = await api(`projects/${projectId}/runs/${runId}/log`);
         logView.setText(text);
@@ -660,6 +721,7 @@ function deployView(projectId, routeRunId, hdr) {
           shownRun = r;
           logView.setSteps(r.steps);
           drawPipeline(r);
+          updatePermBanner(r, latest);
           if (['success', 'failed', 'cancelled'].includes(r.status)) {
             closeStream();
             logView.setLive('');
@@ -841,8 +903,15 @@ function deployView(projectId, routeRunId, hdr) {
         icon('scroll', 'ico-sm'),
         t('daemonLog'),
       );
+      const doctorBtn = h(
+        'button',
+        { type: 'button', class: 'btn', onclick: openDoctorDrawer },
+        icon('sliders', 'ico-sm'),
+        t('doctorBtn'),
+      );
 
-      navActions.replaceChildren(...[deployBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn].filter(Boolean));
+      navActions.replaceChildren(...[deployBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn, doctorBtn].filter(Boolean));
+      updatePermBanner(shownRun, p);
     } catch (err) {
       if (err instanceof AuthError) return route();
       hdr.setTs(false);
@@ -1167,6 +1236,59 @@ function unitsView(projectId, hdr, initialTarget = null) {
   };
 }
 
+function renderDoctorReport(rep, { projectId = null } = {}) {
+  const userPill = h('span', { class: 'muted small' }, `${t('doctorRunningAs')}: ${rep.user}${rep.uid !== null ? ` (uid=${rep.uid})` : ''}`);
+  const projects = projectId ? (rep.projects ?? []).filter((p) => p.id === projectId) : rep.projects ?? [];
+  const rows = [h('div', { class: 'doctor-meta' }, userPill)];
+  for (const proj of projects) {
+    if (!projectId) {
+      rows.push(
+        h(
+          'div',
+          { class: 'doctor-proj' },
+          h('strong', null, proj.name),
+          h('span', { class: `pill ${proj.ok ? 'success' : 'failed'}` }, proj.ok ? t('doctorAllOk') : t('doctorIssues')),
+        ),
+      );
+    }
+    for (const c of proj.checks ?? []) {
+      const dotCls = c.ok ? 'ok' : c.level === 'warn' ? 'warn' : 'bad';
+      const fixBar =
+        !c.ok && c.fix
+          ? h(
+              'div',
+              { class: 'doctor-fix-bar' },
+              h('span', { class: 'muted small' }, t('doctorRunFixHint')),
+              h('code', { class: 'doctor-cmd' }, c.fix),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn doctor-fix',
+                  onclick: () => {
+                    navigator.clipboard?.writeText(c.fix).then(() => showToast(t('copied'), 'ok')).catch(() => {});
+                  },
+                },
+                icon('copy', 'ico-sm'),
+                t('doctorFixCopy'),
+              ),
+            )
+          : null;
+      rows.push(
+        h(
+          'div',
+          { class: 'doctor-row' },
+          h('i', { class: `dot ${dotCls}` }),
+          h('span', { class: 'doctor-label' }, c.label),
+          h('span', { class: 'doctor-detail' }, c.detail),
+          fixBar,
+        ),
+      );
+    }
+  }
+  return h('div', { class: 'doctor-list' }, ...rows);
+}
+
 function settingsView(hdr) {
   let mode = 'form'; // 'form' | 'json'
   let rawCfg = null;
@@ -1222,6 +1344,48 @@ function settingsView(hdr) {
     hidden: true,
   });
   const formBody = h('div', { class: 'settings-box' });
+
+  const doctorBody = h('div', { class: 'doctor-body' });
+  const doctorBadge = h('span', { class: 'pill muted' }, t('doctorChecking'));
+  const doctorBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn',
+      onclick: (e) => {
+        e.preventDefault();
+        runDoctor();
+      },
+    },
+    t('doctorRun'),
+  );
+  const doctorBox = h(
+    'details',
+    { class: 'doctor-box' },
+    h('summary', { class: 'doctor-summary' }, h('strong', null, t('doctorTitle')), doctorBadge, h('div', { class: 'nav-actions' }, doctorBtn)),
+    doctorBody,
+  );
+
+  async function runDoctor() {
+    doctorBtn.disabled = true;
+    doctorBadge.className = 'pill muted';
+    doctorBadge.textContent = t('doctorChecking');
+    doctorBody.replaceChildren(h('div', { class: 'muted small' }, t('doctorChecking')));
+    try {
+      const rep = await api('doctor');
+      doctorBadge.className = `pill ${rep.ok ? 'success' : 'failed'}`;
+      doctorBadge.textContent = rep.ok ? t('doctorAllOk') : t('doctorIssues');
+      doctorBox.open = !rep.ok;
+      doctorBody.replaceChildren(renderDoctorReport(rep));
+    } catch (err) {
+      doctorBadge.className = 'pill failed';
+      doctorBadge.textContent = t('doctorIssues');
+      doctorBox.open = true;
+      doctorBody.replaceChildren(h('div', { class: 'toast-error' }, err.message));
+    } finally {
+      doctorBtn.disabled = false;
+    }
+  }
 
   const tzInput = h('input', { type: 'text', value: getTimezone(), placeholder: 'local / Europe/Moscow / UTC' });
   const tzBtn = h('button', {
@@ -1708,6 +1872,7 @@ function settingsView(hdr) {
       applyUiConfig(meta.ui);
       showToast(t('savedReloaded'), 'ok');
       hdr.setTs(true);
+      runDoctor();
     } catch (err) {
       showToast(err.message, 'bad');
       errEl.textContent = err.message;
@@ -1719,6 +1884,7 @@ function settingsView(hdr) {
     'main',
     { class: 'settings-box' },
     prefs,
+    doctorBox,
     h('div', { class: 'subnav' }, h('strong', null, t('configTitle')), segTabs, h('div', { class: 'nav-actions' }, pasteBtn, fmtBtn, saveBtn)),
     errEl,
     formBody,
@@ -1730,6 +1896,7 @@ function settingsView(hdr) {
       rawCfg = res.config;
       editor.value = JSON.stringify(rawCfg, null, 2);
       renderForm();
+      runDoctor();
       hdr.setTs(true);
     })
     .catch((err) => {

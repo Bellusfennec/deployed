@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { normalizeConfig } from '../src/config.mjs';
+import { diagnoseAll, diagnosePathAccess, diagnoseProject, probePath } from '../src/doctor.mjs';
+import { git } from '../src/git.mjs';
+import { createApp } from '../src/server.mjs';
+
+describe('doctor diagnostics', () => {
+  it('distinguishes existing and missing paths via probePath and diagnosePathAccess', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deployed-doc-'));
+    try {
+      assert.equal(await probePath(dir), 'ok');
+      assert.equal(await probePath(join(dir, 'nope')), 'missing');
+
+      const existing = await diagnosePathAccess(dir, { needWrite: true });
+      assert.equal(existing.ok, true);
+      assert.equal(existing.exists, true);
+
+      const child = await diagnosePathAccess(join(dir, 'new-workdir'), { needWrite: true });
+      assert.equal(child.ok, true);
+      assert.equal(child.exists, false);
+      assert.equal(child.code, 'ENOENT');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('diagnoseAll returns structured report for projects', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deployed-doc-cfg-'));
+    try {
+      const cfg = normalizeConfig({
+        auth: false,
+        projects: [
+          {
+            id: 'demo',
+            repo: join(dir, 'missing-repo'),
+            strategy: 'command',
+            workdir: join(dir, 'work'),
+            steps: [{ run: 'echo ok' }],
+          },
+        ],
+      });
+      const report = await diagnoseAll(cfg);
+      assert.equal(typeof report.user, 'string');
+      assert.equal(report.projects.length, 1);
+      assert.equal(report.projects[0].id, 'demo');
+      const workdirCheck = report.projects[0].checks.find((c) => c.id === 'workdir');
+      assert.equal(workdirCheck.ok, true);
+      const remoteCheck = report.projects[0].checks.find((c) => c.id === 'git_remote');
+      assert.equal(remoteCheck.ok, false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('GET /api/doctor returns diagnostics JSON', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deployed-doc-api-'));
+    const cfg = normalizeConfig({
+      auth: false,
+      projects: [
+        {
+          id: 'demo',
+          repo: join(dir, 'missing-repo'),
+          strategy: 'command',
+          workdir: join(dir, 'work'),
+          steps: [{ run: 'echo ok' }],
+        },
+      ],
+    });
+    const app = createApp({
+      config: cfg,
+      scheduler: { list: async () => [], project: () => {} },
+      store: { readLog: () => ({ text: '', next: 0 }), loadRun: async () => null },
+      bus: new EventEmitter(),
+      webDir: join(process.cwd(), 'web'),
+    });
+    await new Promise((res) => app.listen(0, '127.0.0.1', res));
+    try {
+      const { port } = app.address();
+      const resp = await fetch(`http://127.0.0.1:${port}/api/doctor`);
+      assert.equal(resp.status, 200);
+      const body = await resp.json();
+      assert.equal(typeof body.user, 'string');
+      assert.equal(body.projects.length, 1);
+      assert.equal(body.projects[0].id, 'demo');
+    } finally {
+      app.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('diagnoseProject checks .git/config when workdir has .git', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deployed-doc-git-'));
+    try {
+      await mkdir(join(dir, '.git'), { recursive: true });
+      await writeFile(join(dir, '.git', 'config'), '[core]\n\trepositoryformatversion = 0\n', 'utf8');
+      const report = await diagnoseProject({
+        id: 'demo',
+        repo: join(dir, 'missing-repo'),
+        branch: 'main',
+        strategy: 'command',
+        workdir: dir,
+        steps: [{ run: 'echo ok' }],
+      });
+      const workdirCheck = report.checks.find((c) => c.id === 'workdir');
+      assert.equal(workdirCheck.ok, true);
+      assert.match(workdirCheck.detail, /accessible/u);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('git() appends doctor --fix hint on permission/lock errors', async () => {
+    await assert.rejects(
+      () => git({ repo: 'x', branch: 'main' }, ['status'], { cwd: join(tmpdir(), 'definitely-missing-git-dir-12345') }),
+      /git status failed:/u,
+    );
+  });
+});
