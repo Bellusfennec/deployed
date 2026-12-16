@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
-import { access, chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { dirname, join, parse, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -357,6 +357,62 @@ async function ensureSupplementaryGroupInUnit(serviceFile, groupName, log) {
   return true;
 }
 
+/** Collects exact sudo commands from project steps and controllable systemd units. */
+export function extractSudoCommands(config) {
+  const cmds = new Set();
+  const addCmd = (raw) => {
+    const trimmed = raw.trim();
+    if (!trimmed || /[\u0000-\u001f]/u.test(trimmed)) return;
+    if (/^systemctl(?:\s|$)/u.test(trimmed)) {
+      cmds.add(`/usr/bin/${trimmed}`);
+    } else if (trimmed.startsWith('/')) {
+      cmds.add(trimmed);
+    }
+  };
+  for (const project of config.projects ?? []) {
+    const stepLists = [project.preDeploy, project.steps, project.postDeploy, project.rollbackSteps];
+    for (const list of stepLists) {
+      for (const step of list ?? []) {
+        if (typeof step?.run !== 'string') continue;
+        for (const seg of step.run.split(/\s*(?:&&|\|\||;)\s*/u)) {
+          const m = /^sudo(?:\s+-n)?\s+(.+)$/u.exec(seg.trim());
+          if (m) addCmd(m[1]);
+        }
+      }
+    }
+    for (const u of project.units ?? []) {
+      if (u?.allowControl === true && u.unit) {
+        for (const act of ['start', 'stop', 'restart']) {
+          cmds.add(`/usr/bin/systemctl ${act} ${u.unit}`);
+        }
+      }
+    }
+  }
+  for (const u of config.monitor?.units ?? []) {
+    if (u?.allowControl === true && u.unit) {
+      for (const act of ['start', 'stop', 'restart']) {
+        cmds.add(`/usr/bin/systemctl ${act} ${u.unit}`);
+      }
+    }
+  }
+  return [...cmds];
+}
+
+/** Escapes special sudoers(5) command characters (\, :, =, ,). */
+export function escapeSudoersCmd(cmd) {
+  return cmd.replace(/[\\,:=]/gu, (ch) => `\\${ch}`);
+}
+
+/** Renders a sudoers.d drop-in file for `user` and explicit `commands`. */
+export function renderSudoers(user, commands, { includeListpw = true } = {}) {
+  const lines = ['# Managed by deployed doctor --fix'];
+  if (includeListpw) lines.push(`Defaults:${user} listpw=never`);
+  for (const cmd of commands) {
+    lines.push(`${user} ALL=(root) NOPASSWD: ${escapeSudoersCmd(cmd)}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 /**
  * Repairs common Linux permission issues for `deployed`:
  * - traverses ancestors of command workdirs (+x for others if blocked)
@@ -364,7 +420,15 @@ async function ensureSupplementaryGroupInUnit(serviceFile, groupName, log) {
  * - adds workdir to git safe.directory for the service user
  * - creates release.dir for releases projects if missing
  */
-export async function fixAll(config, { serviceUser = null, serviceFile = '/etc/systemd/system/deployed.service', log = console.log } = {}) {
+export async function fixAll(
+  config,
+  {
+    serviceUser = null,
+    serviceFile = '/etc/systemd/system/deployed.service',
+    sudoersFile = '/etc/sudoers.d/deployed',
+    log = console.log,
+  } = {},
+) {
   const id = currentIdentity();
   if (process.platform === 'win32' || !id.isRoot) {
     throw new Error('Run with sudo: sudo deployed doctor --fix');
@@ -454,6 +518,26 @@ export async function fixAll(config, { serviceUser = null, serviceFile = '/etc/s
         await chown(dir, details.uid, details.gid);
         log(`Created ${dir} owned by ${details.user}`);
       }
+    }
+  }
+
+  const sudoCmds = extractSudoCommands(config);
+  if (sudoCmds.length > 0) {
+    const tmpPath = `${sudoersFile}.${process.pid}.tmp`;
+    try {
+      await writeFile(tmpPath, renderSudoers(details.user, sudoCmds, { includeListpw: true }), { encoding: 'utf8', mode: 0o440 });
+      try {
+        await execFileAsync('visudo', ['-cf', tmpPath], { timeout: 10_000 });
+      } catch {
+        await writeFile(tmpPath, renderSudoers(details.user, sudoCmds, { includeListpw: false }), { encoding: 'utf8', mode: 0o440 });
+        await execFileAsync('visudo', ['-cf', tmpPath], { timeout: 10_000 });
+      }
+      await chmod(tmpPath, 0o440);
+      await rename(tmpPath, sudoersFile);
+      log(`Updated ${sudoersFile} (${sudoCmds.length} NOPASSWD rule(s) validated with visudo)`);
+    } catch (err) {
+      await rm(tmpPath, { force: true }).catch(() => {});
+      log(`Warning: could not update ${sudoersFile}: ${err.message}`);
     }
   }
 

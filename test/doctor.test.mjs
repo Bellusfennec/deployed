@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { normalizeConfig } from '../src/config.mjs';
-import { diagnoseAll, diagnosePathAccess, diagnoseProject, probePath } from '../src/doctor.mjs';
+import { diagnoseAll, diagnosePathAccess, diagnoseProject, escapeSudoersCmd, extractSudoCommands, probePath, renderSudoers } from '../src/doctor.mjs';
 import { git } from '../src/git.mjs';
 import { createApp } from '../src/server.mjs';
 
@@ -119,5 +119,43 @@ describe('doctor diagnostics', () => {
       () => git({ repo: 'x', branch: 'main' }, ['status'], { cwd: join(tmpdir(), 'definitely-missing-git-dir-12345') }),
       /git status failed:/u,
     );
+  });
+
+  it('extractSudoCommands and renderSudoers handle chained commands and escaping', () => {
+    const cfg = normalizeConfig({
+      auth: false,
+      monitor: {
+        units: [{ id: 'nginx', unit: 'nginx.service', allowControl: false }],
+      },
+      projects: [
+        {
+          id: 'app',
+          repo: 'https://example.org/app.git',
+          strategy: 'command',
+          workdir: '/srv/app',
+          preDeploy: [
+            { run: 'sudo /usr/bin/systemctl stop app' },
+            { run: 'sudo /usr/bin/chown -R deploy:deploygit /srv/app && sudo /usr/bin/chmod -R u+rwX,g+rwX /srv/app' },
+          ],
+          steps: [{ run: 'yarn install' }],
+          postDeploy: [{ run: 'sudo systemctl start app' }],
+          units: [{ id: 'app', unit: 'app.service', allowControl: true }],
+        },
+      ],
+    });
+    const cmds = extractSudoCommands(cfg);
+    assert.ok(cmds.includes('/usr/bin/systemctl stop app'));
+    assert.ok(cmds.includes('/usr/bin/systemctl start app'));
+    assert.ok(cmds.includes('/usr/bin/chown -R deploy:deploygit /srv/app'));
+    assert.ok(cmds.includes('/usr/bin/chmod -R u+rwX,g+rwX /srv/app'));
+    assert.ok(cmds.includes('/usr/bin/systemctl restart app.service'));
+    assert.ok(!cmds.some((c) => c.includes('nginx')));
+    assert.ok(!cmds.some((c) => c.includes('yarn')));
+
+    assert.equal(escapeSudoersCmd('/usr/bin/chown -R deploy:deploygit /srv/app'), '/usr/bin/chown -R deploy\\:deploygit /srv/app');
+    const rendered = renderSudoers('deploy', cmds);
+    assert.match(rendered, /^Defaults:deploy listpw=never$/mu);
+    assert.match(rendered, /deploy ALL=\(root\) NOPASSWD: \/usr\/bin\/chown -R deploy\\:deploygit \/srv\/app/u);
+    assert.match(rendered, /deploy ALL=\(root\) NOPASSWD: \/usr\/bin\/chmod -R u\+rwX\\,g\+rwX \/srv\/app/u);
   });
 });
