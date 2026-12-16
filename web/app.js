@@ -532,13 +532,59 @@ function buildHeader({ projectId, activeTab, signedIn }) {
   };
 }
 
+function makeSplitter({ dir = 'horz', onDrag, onReset } = {}) {
+  const el = h('div', {
+    class: `splitter splitter-${dir}`,
+    role: 'separator',
+    'aria-orientation': dir === 'horz' ? 'horizontal' : 'vertical',
+    title: t('resizeHint'),
+  });
+  let dragging = false;
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    dragging = true;
+    el.classList.add('dragging');
+    el.setPointerCapture?.(e.pointerId);
+    e.preventDefault();
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    onDrag?.(e);
+  });
+  const stop = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    el.classList.remove('dragging');
+    try { el.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
+  };
+  el.addEventListener('pointerup', stop);
+  el.addEventListener('pointercancel', stop);
+  el.addEventListener('dblclick', () => onReset?.());
+  return el;
+}
+
 function deployView(projectId, routeRunId, hdr) {
   const errBanner = h('div', { class: 'toast-error', hidden: true });
   const navLinks = h('div', { class: 'nav-links' });
   const navActions = h('div', { class: 'nav-actions' });
   const subnav = h('nav', { class: 'subnav' }, navLinks, navActions);
   const pipeSlot = h('div');
-  const drawer = h('div', { class: 'drawer', hidden: true });
+
+  const drawerTitleEl = h('strong', { class: 'drawer-title' });
+  const drawerExtLink = h(
+    'a',
+    { class: 'btn ghost', target: '_blank', rel: 'noopener noreferrer', title: t('openInNewTab'), hidden: true },
+    icon('externalLink', 'ico-sm'),
+  );
+  const drawerExpandBtn = h('button', { type: 'button', class: 'btn ghost', title: t('expand') }, icon('maximize', 'ico-sm'));
+  const drawerCloseBtn = h('button', { type: 'button', class: 'btn ghost', title: 'Esc' }, icon('x', 'ico-sm'));
+  const drawerHead = h('div', { class: 'drawer-head' }, drawerTitleEl, h('div', { class: 'nav-actions' }, drawerExtLink, drawerExpandBtn, drawerCloseBtn));
+  const drawerBody = h('div', { class: 'drawer-body' });
+  const drawer = h('div', { class: 'drawer', hidden: true }, drawerHead, drawerBody);
+
+  const DEFAULT_DRAWER_H = 280;
+  const savedDrawerH = Number(storeGet('deployed.drawerH'));
+  if (Number.isFinite(savedDrawerH) && savedDrawerH >= 120) drawer.style.height = `${savedDrawerH}px`;
 
   const chartsEl = h('div', { id: 'charts' });
   const chartsDetails = h(
@@ -548,16 +594,85 @@ function deployView(projectId, routeRunId, hdr) {
     h('div', { id: 'panel' }, chartsEl),
   );
   chartsDetails.open = storeGet('deployed.charts') !== '0';
-  chartsDetails.addEventListener('toggle', () => storeSet('deployed.charts', chartsDetails.open ? '1' : '0'));
 
+  let logExpanded = false;
   const logView = new LogView({
     logRules: meta?.ui?.logRules,
     foldLines: meta?.ui?.foldLines,
     foldShow: meta?.ui?.foldShow,
+    onToggleExpand: () => {
+      logExpanded = !logExpanded;
+      logView.setExpanded(logExpanded);
+      grid.classList.toggle('log-maximized', logExpanded);
+      if (logExpanded) {
+        drawer.hidden = true;
+        drawerSplitter.hidden = true;
+      } else if (drawerMode) {
+        drawer.hidden = false;
+        syncDrawerLayout();
+      }
+    },
   });
 
-  const grid = h('div', { class: 'deploy-grid' }, logView.el, chartsDetails);
-  const root = h('main', null, errBanner, subnav, pipeSlot, drawer, grid);
+  const grid = h('div', { class: 'deploy-grid' });
+  const DEFAULT_CHARTS_W = 360;
+  const savedChartsW = Number(storeGet('deployed.chartsW'));
+  if (Number.isFinite(savedChartsW) && savedChartsW >= 240) grid.style.setProperty('--charts-w', `${savedChartsW}px`);
+
+  const chartsSplitter = makeSplitter({
+    dir: 'vert',
+    onDrag: (e) => {
+      const rect = grid.getBoundingClientRect();
+      const w = Math.round(Math.min(Math.max(240, rect.right - e.clientX), Math.min(680, rect.width * 0.6)));
+      grid.style.setProperty('--charts-w', `${w}px`);
+      storeSet('deployed.chartsW', String(w));
+    },
+    onReset: () => {
+      grid.style.setProperty('--charts-w', `${DEFAULT_CHARTS_W}px`);
+      storeSet('deployed.chartsW', String(DEFAULT_CHARTS_W));
+    },
+  });
+  chartsSplitter.hidden = !chartsDetails.open;
+  chartsDetails.addEventListener('toggle', () => {
+    storeSet('deployed.charts', chartsDetails.open ? '1' : '0');
+    chartsSplitter.hidden = !chartsDetails.open;
+  });
+
+  grid.append(logView.el, chartsSplitter, chartsDetails);
+
+  let drawerExpanded = false;
+  const drawerSplitter = makeSplitter({
+    dir: 'horz',
+    onDrag: (e) => {
+      const top = drawer.getBoundingClientRect().top;
+      const maxH = Math.max(200, Math.round(window.innerHeight * 0.75));
+      const hPx = Math.round(Math.min(Math.max(120, e.clientY - top), maxH));
+      drawer.style.height = `${hPx}px`;
+      storeSet('deployed.drawerH', String(hPx));
+    },
+    onReset: () => {
+      drawer.style.height = `${DEFAULT_DRAWER_H}px`;
+      storeSet('deployed.drawerH', String(DEFAULT_DRAWER_H));
+    },
+  });
+  drawerSplitter.hidden = true;
+
+  function syncDrawerLayout() {
+    const open = !drawer.hidden;
+    drawer.classList.toggle('maximized', open && drawerExpanded);
+    drawerSplitter.hidden = !open || drawerExpanded;
+    grid.hidden = open && drawerExpanded;
+    drawerExpandBtn.title = drawerExpanded ? t('collapse') : t('expand');
+    drawerExpandBtn.replaceChildren(icon(drawerExpanded ? 'minimize' : 'maximize', 'ico-sm'));
+  }
+
+  drawerExpandBtn.onclick = () => {
+    drawerExpanded = !drawerExpanded;
+    syncDrawerLayout();
+  };
+  drawerCloseBtn.onclick = () => closeDrawer();
+
+  const root = h('main', null, errBanner, subnav, pipeSlot, drawer, drawerSplitter, grid);
 
   let latest = null;
   let latestTimings = [];
@@ -590,53 +705,69 @@ function deployView(projectId, routeRunId, hdr) {
   }
 
   function closeDrawer() {
-    if (drawer.hidden) return false;
+    if (drawer.hidden && !drawerExpanded) return false;
     drawer.hidden = true;
+    drawerExpanded = false;
     drawerMode = null;
     activeStepIdx = null;
+    syncDrawerLayout();
     if (shownRun) drawPipeline(shownRun);
     return true;
   }
 
-  async function toggleDrawer(mode, loader) {
+  async function toggleDrawer(mode, loader, { title = '', extHref = null } = {}) {
     if (drawerMode === mode && !drawer.hidden) {
       closeDrawer();
       return;
     }
+    if (logExpanded) {
+      logExpanded = false;
+      logView.setExpanded(false);
+      grid.classList.remove('log-maximized');
+    }
     drawerMode = mode;
+    drawerTitleEl.textContent = title;
+    if (extHref) {
+      drawerExtLink.href = extHref;
+      drawerExtLink.hidden = false;
+    } else {
+      drawerExtLink.hidden = true;
+      drawerExtLink.removeAttribute('href');
+    }
     drawer.hidden = false;
-    drawer.replaceChildren(h('div', { class: 'muted small' }, 'loading…'));
+    syncDrawerLayout();
+    drawerBody.replaceChildren(h('div', { class: 'muted small' }, 'loading…'));
     try {
       await loader();
-      drawer.prepend(h('button', { type: 'button', class: 'btn ghost drawer-close', title: 'Esc', onclick: closeDrawer }, icon('x', 'ico-sm')));
     } catch (err) {
-      drawer.replaceChildren(
-        h('button', { type: 'button', class: 'btn ghost drawer-close', title: 'Esc', onclick: closeDrawer }, icon('x', 'ico-sm')),
-        h('div', { class: 'error' }, err.message),
-      );
+      drawerBody.replaceChildren(h('div', { class: 'error' }, err.message));
     }
   }
 
   function openDoctorDrawer() {
-    toggleDrawer('doctor', async () => {
-      const rep = await api('doctor');
-      const recheckBtn = h(
-        'button',
-        {
-          type: 'button',
-          class: 'btn',
-          onclick: () => {
-            drawerMode = null;
-            openDoctorDrawer();
+    toggleDrawer(
+      'doctor',
+      async () => {
+        const rep = await api('doctor');
+        const recheckBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn',
+            onclick: () => {
+              drawerMode = null;
+              openDoctorDrawer();
+            },
           },
-        },
-        t('doctorRun'),
-      );
-      drawer.replaceChildren(
-        h('div', { class: 'subnav' }, h('strong', null, t('doctorTitle')), recheckBtn),
-        renderDoctorReport(rep, { projectId }),
-      );
-    });
+          t('doctorRun'),
+        );
+        drawerBody.replaceChildren(
+          h('div', { class: 'subnav' }, recheckBtn),
+          renderDoctorReport(rep, { projectId }),
+        );
+      },
+      { title: t('doctorTitle') },
+    );
   }
 
   function updatePermBanner(run, project) {
@@ -680,14 +811,19 @@ function deployView(projectId, routeRunId, hdr) {
   function drawPipeline(run) {
     pipeSlot.replaceChildren(
       pipelineView(run, {
+        projectId,
         activeStep: activeStepIdx,
         onSelectStep: (idx, s) => {
-          toggleDrawer(`step-${idx}`, async () => {
-            activeStepIdx = idx;
-            drawPipeline(run);
-            const res = await api(`projects/${projectId}/runs/${run.id}/steps/${idx}/log`);
-            drawer.replaceChildren(h('div', { class: 'small muted' }, stepName(s)), h('pre', { class: 'log' }, res.text || t('noLog')));
-          });
+          toggleDrawer(
+            `step-${idx}`,
+            async () => {
+              activeStepIdx = idx;
+              drawPipeline(run);
+              const res = await api(`projects/${projectId}/runs/${run.id}/steps/${idx}/log`);
+              drawerBody.replaceChildren(h('pre', { class: 'log' }, res.text || t('noLog')));
+            },
+            { title: stepName(s), extHref: `#/p/${projectId}/r/${run.id}/s/${idx}` },
+          );
         },
       }),
     );
@@ -752,7 +888,7 @@ function deployView(projectId, routeRunId, hdr) {
         ` ${fmtSec(L.dur?.total)} · ${L.commit || '—'} · ${L.ts ? L.ts.slice(5, 16).replace('T', ' ') : ''}`,
       );
       const who = whoLineEl(L, {
-        onClick: () => toggleDrawer('diff', async () => drawer.replaceChildren(commitDiffCard(L))),
+        onClick: () => toggleDrawer('diff', async () => drawerBody.replaceChildren(commitDiffCard(L)), { title: L.commit || t('commit') }),
       });
       if (who) statusSpan.append(' · ', icon('gitCommit', 'ico-sm'), ' ', who);
       items.push(statusSpan);
@@ -769,10 +905,14 @@ function deployView(projectId, routeRunId, hdr) {
             type: 'button',
             class: 'btn ghost',
             onclick: () =>
-              toggleDrawer(`log-${l.id}`, async () => {
-                const res = await api(`logs/${encodeURIComponent(l.id)}?project=${encodeURIComponent(projectId)}`);
-                drawer.replaceChildren(h('div', { class: 'small muted' }, l.label), h('pre', { class: 'log' }, res.text || t('noLog')));
-              }),
+              toggleDrawer(
+                `log-${l.id}`,
+                async () => {
+                  const res = await api(`logs/${encodeURIComponent(l.id)}?project=${encodeURIComponent(projectId)}`);
+                  drawerBody.replaceChildren(h('pre', { class: 'log' }, res.text || t('noLog')));
+                },
+                { title: `${l.label}.log`, extHref: `#/p/${projectId}/logs/${encodeURIComponent(l.id)}` },
+              ),
           },
           l.step ? h('i', { class: `dot ${stepDotCls}` }) : icon('fileText', 'ico-sm'),
           `${l.label}.log`,
@@ -849,19 +989,23 @@ function deployView(projectId, routeRunId, hdr) {
           type: 'button',
           class: 'btn',
           onclick: () =>
-            toggleDrawer('history', async () => {
-              drawer.replaceChildren(
-                historyTable(latest.runs, {
-                  project: projectId,
-                  selected: shownRunId,
-                  onSelect: (rid) => {
-                    routeRunId = rid;
-                    closeDrawer();
-                    attachRun(rid);
-                  },
-                }),
-              );
-            }),
+            toggleDrawer(
+              'history',
+              async () => {
+                drawerBody.replaceChildren(
+                  historyTable(latest.runs, {
+                    project: projectId,
+                    selected: shownRunId,
+                    onSelect: (rid) => {
+                      routeRunId = rid;
+                      closeDrawer();
+                      attachRun(rid);
+                    },
+                  }),
+                );
+              },
+              { title: t('history') },
+            ),
         },
         icon('history', 'ico-sm'),
         `${t('showHistory')} (${p.runs.length})`,
@@ -874,16 +1018,20 @@ function deployView(projectId, routeRunId, hdr) {
                 type: 'button',
                 class: 'btn',
                 onclick: () =>
-                  toggleDrawer('releases', async () => {
-                    drawer.replaceChildren(
-                      latest.releases.length
-                        ? releasesTable(latest.releases, {
-                            busy: latest.busy !== 'idle',
-                            onRollback: (r) => act(`projects/${projectId}/rollback`, { release: r.releaseId }, t('rollbackStarted')),
-                          })
-                        : h('p', { class: 'muted small' }, t('noReleases')),
-                    );
-                  }),
+                  toggleDrawer(
+                    'releases',
+                    async () => {
+                      drawerBody.replaceChildren(
+                        latest.releases.length
+                          ? releasesTable(latest.releases, {
+                              busy: latest.busy !== 'idle',
+                              onRollback: (r) => act(`projects/${projectId}/rollback`, { release: r.releaseId }, t('rollbackStarted')),
+                            })
+                          : h('p', { class: 'muted small' }, t('noReleases')),
+                      );
+                    },
+                    { title: t('releases') },
+                  ),
               },
               icon('layers', 'ico-sm'),
               `${t('showReleases')} (${p.releases.length})`,
@@ -895,10 +1043,14 @@ function deployView(projectId, routeRunId, hdr) {
           type: 'button',
           class: 'btn',
           onclick: () =>
-            toggleDrawer('daemon', async () => {
-              const res = await api('daemon/log');
-              drawer.replaceChildren(h('pre', { class: 'log' }, (res.lines || []).join('\n') || t('noLog')));
-            }),
+            toggleDrawer(
+              'daemon',
+              async () => {
+                const res = await api('daemon/log');
+                drawerBody.replaceChildren(h('pre', { class: 'log' }, (res.lines || []).join('\n') || t('noLog')));
+              },
+              { title: t('daemonLog') },
+            ),
         },
         icon('scroll', 'ico-sm'),
         t('daemonLog'),
@@ -1057,6 +1209,89 @@ function monitorView(projectId, hdr) {
   return { el: root, destroy: () => clearInterval(timer) };
 }
 
+function stepLogView(projectId, runId, initialStepIdx, hdr) {
+  let stepIdx = Number.isFinite(initialStepIdx) && initialStepIdx >= 0 ? initialStepIdx : 0;
+  let timer = null;
+  let destroyed = false;
+  const switcherSlot = h('span', { class: 'unit-pills' });
+  const statusEl = h('span', { class: 'svc-chip' });
+  const backLink = h('a', { class: 'btn', href: `#/p/${projectId}/r/${runId}` }, icon('rotateCcw', 'ico-sm'), t('backToDeploy'));
+  const msgEl = h('div', { class: 'toast-error', hidden: true });
+  const bar = h('div', { class: 'subnav' }, backLink, switcherSlot, statusEl);
+  let logExpanded = false;
+  const logView = new LogView({
+    logRules: meta?.ui?.logRules,
+    foldLines: meta?.ui?.foldLines,
+    foldShow: meta?.ui?.foldShow,
+    onToggleExpand: () => {
+      logExpanded = !logExpanded;
+      logView.setExpanded(logExpanded);
+      root.classList.toggle('log-maximized', logExpanded);
+    },
+  });
+  const root = h('main', null, msgEl, bar, logView.el);
+
+  async function refresh() {
+    if (destroyed) return;
+    try {
+      const [run, stepRes] = await Promise.all([
+        api(`projects/${projectId}/runs/${runId}`),
+        api(`projects/${projectId}/runs/${runId}/steps/${stepIdx}/log`),
+      ]);
+      if (destroyed) return;
+      const steps = run.steps ?? [];
+      if (stepIdx >= steps.length) stepIdx = Math.max(0, steps.length - 1);
+      switcherSlot.replaceChildren(
+        ...steps.map((s, idx) => {
+          const dotCls = s.status === 'success' ? 'ok' : s.status === 'failed' ? 'bad' : s.status === 'running' ? 'warn pulse' : 'muted';
+          return h(
+            'button',
+            {
+              type: 'button',
+              class: `pill-tab${idx === stepIdx ? ' active' : ''}`,
+              onclick: () => {
+                stepIdx = idx;
+                const hashUrl = `#/p/${projectId}/r/${runId}/s/${idx}`;
+                if (location.hash !== hashUrl) history.replaceState(null, '', hashUrl);
+                refresh();
+              },
+            },
+            h('i', { class: `dot ${dotCls}` }),
+            stepName(s),
+          );
+        }),
+      );
+      const cur = steps[stepIdx];
+      if (cur) {
+        const end = cur.finishedAt ? new Date(cur.finishedAt).getTime() : Date.now();
+        const ms = cur.startedAt ? end - new Date(cur.startedAt).getTime() : null;
+        const dotCls = cur.status === 'success' ? 'ok' : cur.status === 'failed' ? 'bad' : cur.status === 'running' ? 'warn pulse' : 'muted';
+        statusEl.replaceChildren(h('i', { class: `dot ${dotCls}` }), `${t(cur.status)}${ms !== null ? ` · ${fmtSec(ms / 1000)}` : ''}`);
+      }
+      logView.setText(stepRes.text || '');
+      hdr.setTs(true);
+      if (!['success', 'failed', 'cancelled'].includes(run.status)) {
+        timer = setTimeout(refresh, 2500);
+      }
+    } catch (err) {
+      if (err instanceof AuthError) return route();
+      msgEl.textContent = err.message;
+      msgEl.hidden = false;
+      hdr.setTs(false);
+    }
+  }
+
+  refresh();
+  return {
+    el: root,
+    destroy() {
+      destroyed = true;
+      clearTimeout(timer);
+      logView.destroy();
+    },
+  };
+}
+
 function unitsView(projectId, hdr, initialTarget = null) {
   const switcherSlot = h('span', { class: 'unit-pills' });
   const openTabLink = h(
@@ -1068,10 +1303,16 @@ function unitsView(projectId, hdr, initialTarget = null) {
   const controlsEl = h('span', { class: 'nav-actions' });
   const msgEl = h('div', { class: 'toast-error', hidden: true });
   const bar = h('div', { class: 'subnav' }, switcherSlot, openTabLink, statusEl, controlsEl);
+  let logExpanded = false;
   const logView = new LogView({
     logRules: meta?.ui?.logRules,
     foldLines: meta?.ui?.foldLines,
     foldShow: meta?.ui?.foldShow,
+    onToggleExpand: () => {
+      logExpanded = !logExpanded;
+      logView.setExpanded(logExpanded);
+      root.classList.toggle('log-maximized', logExpanded);
+    },
   });
   const root = h('main', null, msgEl, bar, logView.el);
 
@@ -1611,6 +1852,228 @@ function settingsView(hdr) {
     };
     drawGlobalUnits();
 
+    const listenHostIn = h('input', {
+      type: 'text',
+      value: listen.host ?? '127.0.0.1',
+      placeholder: '127.0.0.1',
+      oninput: (e) => { listen.host = e.target.value.trim() || '127.0.0.1'; },
+    });
+    const dataDirIn = h('input', {
+      type: 'text',
+      value: rawCfg.dataDir ?? 'data',
+      placeholder: '/var/lib/deployed',
+      oninput: (e) => {
+        const v = e.target.value.trim();
+        if (v) rawCfg.dataDir = v;
+        else delete rawCfg.dataDir;
+      },
+    });
+    const concIn = h('input', {
+      type: 'number',
+      min: '1',
+      value: String(rawCfg.concurrency ?? 1),
+      oninput: (e) => { rawCfg.concurrency = Math.max(1, Number(e.target.value) || 1); },
+    });
+    const cookieSecVal = rawCfg.cookieSecure === true ? 'true' : rawCfg.cookieSecure === false ? 'false' : 'auto';
+    const cookieSecSel = h(
+      'select',
+      {
+        onchange: (e) => {
+          if (e.target.value === 'true') rawCfg.cookieSecure = true;
+          else if (e.target.value === 'false') rawCfg.cookieSecure = false;
+          else delete rawCfg.cookieSecure;
+        },
+      },
+      h('option', { value: 'auto', selected: cookieSecVal === 'auto' }, 'auto'),
+      h('option', { value: 'true', selected: cookieSecVal === 'true' }, 'true'),
+      h('option', { value: 'false', selected: cookieSecVal === 'false' }, 'false'),
+    );
+    const trustProxyIn = h('input', {
+      type: 'checkbox',
+      checked: rawCfg.trustProxy ?? ['127.0.0.1', '::1', 'localhost'].includes(listen.host ?? '127.0.0.1'),
+      onchange: (e) => { rawCfg.trustProxy = e.target.checked; },
+    });
+    const foldLinesIn = h('input', {
+      type: 'number',
+      min: '1',
+      value: String(ui.foldLines ?? 12),
+      oninput: (e) => { ui.foldLines = Math.max(1, Number(e.target.value) || 12); },
+    });
+    const foldShowIn = h('input', {
+      type: 'number',
+      min: '1',
+      value: String(ui.foldShow ?? 6),
+      oninput: (e) => { ui.foldShow = Math.max(1, Number(e.target.value) || 6); },
+    });
+    const customCssIn = h('input', {
+      type: 'text',
+      value: ui.customCss || '',
+      placeholder: '/etc/deployed/custom.css',
+      oninput: (e) => {
+        const v = e.target.value.trim();
+        if (v) ui.customCss = v;
+        else delete ui.customCss;
+      },
+    });
+    const monRetIn = h('input', {
+      type: 'number',
+      min: '1',
+      value: String(mon.retentionDays ?? 7),
+      oninput: (e) => { mon.retentionDays = Math.max(1, Number(e.target.value) || 7); },
+    });
+    const monTlsWarnIn = h('input', {
+      type: 'number',
+      min: '1',
+      value: String(mon.tlsWarnDays ?? 14),
+      oninput: (e) => { mon.tlsWarnDays = Math.max(1, Number(e.target.value) || 14); },
+    });
+    const monGw = (mon.gateway = mon.gateway || {});
+    const monGwEn = h('input', {
+      type: 'checkbox',
+      checked: monGw.enabled !== false,
+      onchange: (e) => { monGw.enabled = e.target.checked; },
+    });
+
+    // Host vitals settings
+    const monHost = (mon.host = mon.host || {});
+    const hostBox = h(
+      'div',
+      { class: 'form-grid' },
+      h('div', { class: 'form-row span-2' }, h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: monHost.enabled !== false, onchange: (e) => { monHost.enabled = e.target.checked; } }), t('monEnabled'))),
+      h('div', { class: 'form-row' }, h('label', null, t('monDiskPath')), h('input', { type: 'text', value: monHost.diskPath || '/', oninput: (e) => { monHost.diskPath = e.target.value || '/'; } })),
+      h('div', { class: 'form-row' }, h('label', null, t('monRamWarn')), h('input', { type: 'number', min: '1', max: '100', value: String(monHost.ramWarnPct ?? 75), oninput: (e) => { monHost.ramWarnPct = Number(e.target.value) || 75; } })),
+      h('div', { class: 'form-row' }, h('label', null, t('monRamBad')), h('input', { type: 'number', min: '1', max: '100', value: String(monHost.ramBadPct ?? 90), oninput: (e) => { monHost.ramBadPct = Number(e.target.value) || 90; } })),
+      h('div', { class: 'form-row' }, h('label', null, t('monDiskWarn')), h('input', { type: 'number', min: '1', max: '100', value: String(monHost.diskWarnPct ?? 75), oninput: (e) => { monHost.diskWarnPct = Number(e.target.value) || 75; } })),
+      h('div', { class: 'form-row' }, h('label', null, t('monDiskBad')), h('input', { type: 'number', min: '1', max: '100', value: String(monHost.diskBadPct ?? 90), oninput: (e) => { monHost.diskBadPct = Number(e.target.value) || 90; } })),
+    );
+
+    // External probes settings
+    const monExt = (mon.external = mon.external || {});
+    const extTcpObj = monExt.tcp && typeof monExt.tcp === 'object' ? monExt.tcp : { host: '1.1.1.1', port: 443 };
+    const extBox = h(
+      'div',
+      { class: 'form-grid' },
+      h('div', { class: 'form-row span-2' }, h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: monExt.enabled !== false, onchange: (e) => { monExt.enabled = e.target.checked; } }), t('monEnabled'))),
+      h('div', { class: 'form-row' }, h('label', null, 'TCP host'), h('input', { type: 'text', value: monExt.tcp === false || monExt.tcp === null ? '' : (extTcpObj.host || ''), placeholder: '1.1.1.1', oninput: (e) => { const v = e.target.value.trim(); if (!v) monExt.tcp = false; else { extTcpObj.host = v; monExt.tcp = extTcpObj; } } })),
+      h('div', { class: 'form-row' }, h('label', null, 'TCP port'), h('input', { type: 'number', value: String(extTcpObj.port ?? 443), oninput: (e) => { extTcpObj.port = Number(e.target.value) || 443; if (monExt.tcp !== false && monExt.tcp !== null) monExt.tcp = extTcpObj; } })),
+      h('div', { class: 'form-row' }, h('label', null, 'DNS host'), h('input', { type: 'text', value: monExt.dns === false || monExt.dns === null ? '' : (monExt.dns ?? 'ya.ru'), placeholder: 'ya.ru', oninput: (e) => { const v = e.target.value.trim(); monExt.dns = v || false; } })),
+      h('div', { class: 'form-row' }, h('label', null, 'HTTP URL'), h('input', { type: 'text', value: monExt.http === false || monExt.http === null ? '' : (monExt.http ?? 'https://ya.ru/'), placeholder: 'https://ya.ru/', oninput: (e) => { const v = e.target.value.trim(); monExt.http = v || false; } })),
+    );
+
+    // LAN targets editor
+    const lanBox = h('div', { class: 'form-sub-body' });
+    const drawLan = () => {
+      const list = mon.lanTargets || [];
+      lanBox.replaceChildren(
+        ...list.map((lt, idx) =>
+          h(
+            'div',
+            { class: 'mini-row' },
+            h('input', { type: 'text', value: lt.label || '', placeholder: 'label', oninput: (e) => { lt.label = e.target.value; } }),
+            h('input', { type: 'text', value: lt.host || '', placeholder: '192.168.1.10', oninput: (e) => { lt.host = e.target.value; } }),
+            h('input', {
+              type: 'text',
+              value: Array.isArray(lt.ports) ? lt.ports.join(', ') : '80, 443',
+              placeholder: '80, 443',
+              oninput: (e) => {
+                const nums = e.target.value.split(',').map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n > 0);
+                lt.ports = nums.length ? nums : [80, 443];
+              },
+            }),
+            h('button', { type: 'button', class: 'btn danger', onclick: () => { list.splice(idx, 1); drawLan(); } }, '×'),
+          ),
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn',
+            onclick: () => {
+              mon.lanTargets = mon.lanTargets || [];
+              const n = mon.lanTargets.length + 1;
+              mon.lanTargets.push({ id: `lan_${n}`, label: `lan_${n}`, host: '192.168.1.10', ports: [80, 443] });
+              drawLan();
+            },
+          },
+          icon('plus', 'ico-sm'),
+          t('addItem'),
+        ),
+      );
+    };
+    drawLan();
+
+    // Log highlight rules editor
+    const rulesBox = h('div', { class: 'form-sub-body' });
+    const drawRules = () => {
+      const list = ui.logRules || [];
+      rulesBox.replaceChildren(
+        ...list.map((r, idx) =>
+          h(
+            'div',
+            { class: 'mini-row' },
+            h('input', { type: 'text', value: r.pattern || '', placeholder: '^WARN', oninput: (e) => { r.pattern = e.target.value; } }),
+            h('input', { type: 'text', value: r.flags || '', placeholder: 'i', oninput: (e) => { if (e.target.value) r.flags = e.target.value; else delete r.flags; } }),
+            h(
+              'select',
+              { onchange: (e) => { r.cls = e.target.value; } },
+              ...['ok', 'bad', 'stage', 'noise'].map((c) => h('option', { value: c, selected: (r.cls || 'stage') === c }, c)),
+            ),
+            h('button', { type: 'button', class: 'btn danger', onclick: () => { list.splice(idx, 1); drawRules(); } }, '×'),
+          ),
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn',
+            onclick: () => {
+              ui.logRules = ui.logRules || [];
+              ui.logRules.push({ pattern: '^WARN', cls: 'bad' });
+              drawRules();
+            },
+          },
+          icon('plus', 'ico-sm'),
+          t('addItem'),
+        ),
+      );
+    };
+    drawRules();
+
+    // Global monitor logs editor
+    const gLogsBox = h('div', { class: 'form-sub-body' });
+    const drawGlobalLogs = () => {
+      const entries = Object.entries(mon.logs || {});
+      gLogsBox.replaceChildren(
+        ...entries.map(([key, val]) => {
+          const obj = typeof val === 'string' ? { path: val, label: key } : { ...val };
+          return h(
+            'div',
+            { class: 'mini-row' },
+            h('input', { type: 'text', value: obj.label || key, placeholder: 'label', oninput: (e) => { obj.label = e.target.value; mon.logs[key] = obj; } }),
+            h('input', { type: 'text', value: obj.path || '', placeholder: '/var/log/app.log', oninput: (e) => { obj.path = e.target.value; mon.logs[key] = obj; } }),
+            h('input', { type: 'text', value: obj.step || '', placeholder: 'step (optional)', oninput: (e) => { if (e.target.value) obj.step = e.target.value; else delete obj.step; mon.logs[key] = obj; } }),
+            h('button', { type: 'button', class: 'btn danger', onclick: () => { delete mon.logs[key]; drawGlobalLogs(); } }, '×'),
+          );
+        }),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn',
+            onclick: () => {
+              mon.logs = mon.logs || {};
+              const k = `log_${Object.keys(mon.logs).length + 1}`;
+              mon.logs[k] = { label: k, path: '/var/log/app.log' };
+              drawGlobalLogs();
+            },
+          },
+          icon('plus', 'ico-sm'),
+          t('addItem'),
+        ),
+      );
+    };
+    drawGlobalLogs();
+
     const generalCard = h(
       'section',
       { class: 'form-card' },
@@ -1624,43 +2087,115 @@ function settingsView(hdr) {
         h('div', { class: 'form-row' }, h('label', null, t('accentColor')), h('div', { class: 'color-pick' }, accColor, h('span', { class: 'muted small' }, vars['--acc'] || '#58a6ff'))),
         h('div', { class: 'form-row' }, h('label', null, t('timezone')), tzCfg),
         h('div', { class: 'form-row' }, h('label', null, t('authMode')), authSel),
+        h('div', { class: 'form-row' }, h('label', null, t('serverHost')), listenHostIn),
         h('div', { class: 'form-row' }, h('label', null, t('serverPort')), portIn),
         h('div', { class: 'form-row' }, h('label', null, t('basePath')), baseIn),
+        h('div', { class: 'form-row' }, h('label', null, t('dataDir')), dataDirIn),
+        h('div', { class: 'form-row' }, h('label', null, t('concurrency')), concIn),
+        h('div', { class: 'form-row' }, h('label', null, t('cookieSecure')), cookieSecSel),
+        h('div', { class: 'form-row' }, h('label', null, t('foldLines')), foldLinesIn),
+        h('div', { class: 'form-row' }, h('label', null, t('foldShow')), foldShowIn),
         h('div', { class: 'form-row' }, h('label', null, t('monInterval')), monInt),
+        h('div', { class: 'form-row' }, h('label', null, t('monRetentionDays')), monRetIn),
+        h('div', { class: 'form-row' }, h('label', null, t('monTlsWarnDays')), monTlsWarnIn),
+        h('div', { class: 'form-row' }, h('label', null, t('customCss')), customCssIn),
         h('div', { class: 'form-row span-2' }, h('label', null, t('allowedHosts')), hostsIn),
       ),
       h(
         'div',
         { class: 'prefs-row' },
         h('label', { class: 'form-check' }, monEn, t('monEnabled')),
+        h('label', { class: 'form-check' }, monGwEn, t('monGateway')),
+        h('label', { class: 'form-check' }, trustProxyIn, t('trustProxy')),
         h('label', { class: 'form-check' }, autoRel, t('autoReload')),
         h('label', { class: 'form-check' }, webUp, t('webUpdate')),
       ),
       subSection(t('linksSection'), (ui.links || []).length, linksBox),
+      subSection(t('logRulesSection'), (ui.logRules || []).length, rulesBox),
+      subSection(t('monHostSection'), monHost.enabled !== false ? 1 : 0, hostBox),
+      subSection(t('monExternalSection'), monExt.enabled !== false ? 1 : 0, extBox),
+      subSection(t('monLanTargetsSection'), (mon.lanTargets || []).length, lanBox),
       subSection(t('globalUnitsSection'), (mon.units || []).length, gUnitsBox),
+      subSection(t('globalLogsSection'), Object.keys(mon.logs || {}).length, gLogsBox),
     );
 
     const projCards = (rawCfg.projects || []).map((p, pIdx) => {
       const strat = p.strategy || 'releases';
-      const stepsBox = h('div', { class: 'form-row' }, h('label', null, t('projSteps')));
-      function renderSteps() {
-        const list = (p.steps = p.steps || []);
-        stepsBox.replaceChildren(
-          h('label', null, t('projSteps')),
-          ...list.map((s, sIdx) =>
+      function renderStepList(field, labelText, { required = false } = {}) {
+        const box = h('div', { class: 'form-sub-body' });
+        function draw() {
+          const list = (p[field] = p[field] || []);
+          box.replaceChildren(
+            ...list.map((s, sIdx) =>
+              h(
+                'div',
+                { class: 'step-row-ext' },
+                h('input', { type: 'text', value: s.name || '', placeholder: 'name', oninput: (e) => { s.name = e.target.value; } }),
+                h('input', { type: 'text', value: s.run || '', placeholder: 'command', oninput: (e) => { s.run = e.target.value; } }),
+                h('input', { type: 'number', min: '1', value: s.timeoutSec ?? '', placeholder: t('stepTimeout'), title: t('stepTimeout'), oninput: (e) => { const n = Number(e.target.value); if (n > 0) s.timeoutSec = n; else delete s.timeoutSec; } }),
+                h('input', { type: 'text', value: s.cwd || '', placeholder: t('stepCwd'), title: t('stepCwd'), oninput: (e) => { if (e.target.value.trim()) s.cwd = e.target.value.trim(); else delete s.cwd; } }),
+                h('label', { class: 'form-check', title: t('continueOnError') }, h('input', { type: 'checkbox', checked: s.continueOnError === true, onchange: (e) => { if (e.target.checked) s.continueOnError = true; else delete s.continueOnError; } }), 'soft'),
+                h('button', { type: 'button', class: 'btn ghost', disabled: sIdx === 0, onclick: () => { [list[sIdx - 1], list[sIdx]] = [list[sIdx], list[sIdx - 1]]; draw(); } }, '↑'),
+                h('button', { type: 'button', class: 'btn ghost', disabled: sIdx === list.length - 1, onclick: () => { [list[sIdx + 1], list[sIdx]] = [list[sIdx], list[sIdx + 1]]; draw(); } }, '↓'),
+                h('button', { type: 'button', class: 'btn danger', onclick: () => { list.splice(sIdx, 1); if (!list.length && !required) delete p[field]; draw(); } }, '×'),
+              ),
+            ),
+            h('button', { type: 'button', class: 'btn', onclick: () => { const list = (p[field] = p[field] || []); list.push({ name: 'step', run: 'echo ok' }); draw(); } }, icon('plus', 'ico-sm'), t('addStep').replace(/^\+\s*/u, '')),
+          );
+        }
+        draw();
+        return required ? h('div', { class: 'form-row' }, h('label', null, labelText), box) : subSection(labelText, (p[field] || []).length, box);
+      }
+      const preBox = renderStepList('preDeploy', t('preDeploySteps'));
+      const stepsBox = renderStepList('steps', t('projSteps'), { required: true });
+      const postBox = renderStepList('postDeploy', t('postDeploySteps'));
+      const rbBox = renderStepList('rollbackSteps', t('rollbackStepsLabel'));
+
+      // Project environment variables editor
+      const envBox = h('div', { class: 'form-sub-body' });
+      const drawEnv = () => {
+        const entries = Object.entries(p.env || {});
+        envBox.replaceChildren(
+          ...entries.map(([k, v]) =>
             h(
               'div',
-              { class: 'step-row' },
-              h('input', { type: 'text', value: s.name || '', placeholder: 'name', oninput: (e) => { s.name = e.target.value; } }),
-              h('input', { type: 'text', value: s.run || '', placeholder: 'command', oninput: (e) => { s.run = e.target.value; } }),
-              h('label', { class: 'form-check', title: t('continueOnError') }, h('input', { type: 'checkbox', checked: s.continueOnError === true, onchange: (e) => { s.continueOnError = e.target.checked; } }), 'soft'),
-              h('button', { type: 'button', class: 'btn danger', onclick: () => { list.splice(sIdx, 1); renderSteps(); } }, '×'),
+              { class: 'mini-row narrow' },
+              h('input', {
+                type: 'text',
+                value: k,
+                placeholder: 'KEY',
+                onchange: (e) => {
+                  const nk = e.target.value.trim();
+                  if (!nk || nk === k) return;
+                  const val = p.env[k];
+                  delete p.env[k];
+                  p.env[nk] = val;
+                  drawEnv();
+                },
+              }),
+              h('input', { type: 'text', value: String(v ?? ''), placeholder: 'value', oninput: (e) => { p.env[k] = e.target.value; } }),
+              h('span'),
+              h('button', { type: 'button', class: 'btn danger', onclick: () => { delete p.env[k]; if (!Object.keys(p.env).length) delete p.env; drawEnv(); } }, '×'),
             ),
           ),
-          h('button', { type: 'button', class: 'btn', onclick: () => { list.push({ name: 'step', run: 'echo ok' }); renderSteps(); } }, icon('plus', 'ico-sm'), t('addStep').replace(/^\+\s*/u, '')),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn',
+              onclick: () => {
+                p.env = p.env || {};
+                const k = `VAR_${Object.keys(p.env).length + 1}`;
+                p.env[k] = '';
+                drawEnv();
+              },
+            },
+            icon('plus', 'ico-sm'),
+            t('addItem'),
+          ),
         );
-      }
-      renderSteps();
+      };
+      drawEnv();
 
       // Per-project units editor
       const pUnitsBox = h('div', { class: 'form-sub-body' });
@@ -1733,6 +2268,18 @@ function settingsView(hdr) {
       drawProjLogs();
 
       const pMon = (p.monitor = p.monitor || {});
+      const pTls = (pMon.tls && typeof pMon.tls === 'object' ? pMon.tls : null);
+      const tlsObj = pTls || { host: '', port: 443 };
+      const tlsBox = h(
+        'div',
+        { class: 'form-grid' },
+        h('div', { class: 'form-row' }, h('label', null, t('tlsHost')), h('input', { type: 'text', value: tlsObj.host || '', placeholder: 'example.com', oninput: (e) => { const v = e.target.value.trim(); if (v) { tlsObj.host = v; pMon.tls = tlsObj; } else delete pMon.tls; } })),
+        h('div', { class: 'form-row' }, h('label', null, t('tlsPort')), h('input', { type: 'number', value: String(tlsObj.port ?? 443), oninput: (e) => { tlsObj.port = Number(e.target.value) || 443; if (tlsObj.host) pMon.tls = tlsObj; } })),
+        h('div', { class: 'form-row' }, h('label', null, t('tlsWarnDays')), h('input', { type: 'number', min: '1', value: tlsObj.warnDays ?? '', placeholder: '14', oninput: (e) => { const n = Number(e.target.value); if (n > 0) { tlsObj.warnDays = n; if (tlsObj.host) pMon.tls = tlsObj; } else delete tlsObj.warnDays; } })),
+      );
+
+      const rel = (p.release = p.release || {});
+      const relHealth = rel.health || {};
 
       return h(
         'section',
@@ -1752,6 +2299,7 @@ function settingsView(hdr) {
           h('div', { class: 'form-row span-2' }, h('label', null, t('projRepo')), h('input', { type: 'text', value: p.repo || '', oninput: (e) => { p.repo = e.target.value; } })),
           h('div', { class: 'form-row' }, h('label', null, t('projBranch')), h('input', { type: 'text', value: p.branch || 'main', oninput: (e) => { p.branch = e.target.value; } })),
           h('div', { class: 'form-row' }, h('label', null, t('pollSeconds')), h('input', { type: 'number', min: '5', value: String(p.pollSeconds ?? 30), oninput: (e) => { p.pollSeconds = Number(e.target.value) || 30; } })),
+          h('div', { class: 'form-row' }, h('label', null, t('keepRunsLabel')), h('input', { type: 'number', min: '1', value: String(p.keepRuns ?? 50), oninput: (e) => { p.keepRuns = Math.max(1, Number(e.target.value) || 50); } })),
           h(
             'div',
             { class: 'form-row' },
@@ -1782,32 +2330,49 @@ function settingsView(hdr) {
           ),
           h('div', { class: 'form-row' }, h('label', null, t('primaryUnit')), h('input', { type: 'text', value: p.primaryUnit || '', placeholder: `${p.id}.service`, oninput: (e) => { if (e.target.value) p.primaryUnit = e.target.value; else delete p.primaryUnit; } })),
           h('div', { class: 'form-row' }, h('label', null, t('sshKey')), h('input', { type: 'text', value: p.sshKey || '', placeholder: '/home/deploy/.ssh/key', oninput: (e) => { if (e.target.value) p.sshKey = e.target.value; else delete p.sshKey; } })),
+          h('div', { class: 'form-row' }, h('label', null, t('envFileLabel')), h('input', { type: 'text', value: p.envFile || '', placeholder: `/opt/${p.id}/.env`, oninput: (e) => { if (e.target.value.trim()) p.envFile = e.target.value.trim(); else delete p.envFile; } })),
           strat === 'command'
             ? h('div', { class: 'form-row span-2' }, h('label', null, t('projWorkdir')), h('input', { type: 'text', value: p.workdir || '', oninput: (e) => { p.workdir = e.target.value; } }))
-            : h('div', { class: 'form-row span-2' }, h('label', null, t('projReleaseDir')), h('input', { type: 'text', value: p.release?.dir || '', oninput: (e) => { p.release = p.release || {}; p.release.dir = e.target.value; } })),
+            : h('div', { class: 'form-row span-2' }, h('label', null, t('projReleaseDir')), h('input', { type: 'text', value: rel.dir || '', oninput: (e) => { rel.dir = e.target.value; } })),
+          strat === 'releases' ? h('div', { class: 'form-row' }, h('label', null, t('releaseLink')), h('input', { type: 'text', value: rel.link || 'current', oninput: (e) => { rel.link = e.target.value || 'current'; } })) : null,
+          strat === 'releases' ? h('div', { class: 'form-row' }, h('label', null, t('releaseKeep')), h('input', { type: 'number', min: '2', value: String(rel.keep ?? 3), oninput: (e) => { rel.keep = Math.max(2, Number(e.target.value) || 3); } })) : null,
+          strat === 'releases' ? h('div', { class: 'form-row span-2' }, h('label', null, t('releaseRestart')), h('input', { type: 'text', value: rel.restart || '', placeholder: 'sudo systemctl restart app', oninput: (e) => { if (e.target.value.trim()) rel.restart = e.target.value.trim(); else delete rel.restart; } })) : null,
           h(
             'div',
             { class: 'form-row span-2' },
             h('label', null, t('healthUrl')),
             h('input', {
               type: 'text',
-              value: p.release?.health?.url || '',
+              value: relHealth.url || '',
               placeholder: 'http://127.0.0.1:3000/health',
               oninput: (e) => {
                 const v = e.target.value.trim();
-                p.release = p.release || {};
-                if (v) p.release.health = { ...(p.release.health || {}), url: v };
-                else delete p.release.health;
+                if (v) rel.health = { ...(rel.health || {}), url: v };
+                else delete rel.health;
               },
             }),
           ),
+          h('div', { class: 'form-row' }, h('label', null, t('healthStatus')), h('input', { type: 'number', value: String(relHealth.status ?? 200), oninput: (e) => { if (rel.health) rel.health.status = Number(e.target.value) || 200; } })),
+          h('div', { class: 'form-row' }, h('label', null, t('healthTimeout')), h('input', { type: 'number', min: '1', value: String(relHealth.timeoutSec ?? 90), oninput: (e) => { if (rel.health) rel.health.timeoutSec = Number(e.target.value) || 90; } })),
+          h('div', { class: 'form-row' }, h('label', null, t('healthInterval')), h('input', { type: 'number', min: '1', value: String(relHealth.intervalSec ?? 2), oninput: (e) => { if (rel.health) rel.health.intervalSec = Number(e.target.value) || 2; } })),
+          h('div', { class: 'form-row' }, h('label', null, t('healthContains')), h('input', { type: 'text', value: relHealth.contains || '', placeholder: 'ok', oninput: (e) => { if (!rel.health) return; if (e.target.value) rel.health.contains = e.target.value; else delete rel.health.contains; } })),
         ),
-        h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.autoDeploy !== false, onchange: (e) => { p.autoDeploy = e.target.checked; } }), t('projAutoDeploy')),
+        h(
+          'div',
+          { class: 'prefs-row' },
+          h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.autoDeploy !== false, onchange: (e) => { p.autoDeploy = e.target.checked; } }), t('projAutoDeploy')),
+          h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.submodules === true, onchange: (e) => { p.submodules = e.target.checked; } }), t('submodulesLabel')),
+        ),
+        preBox,
         stepsBox,
+        postBox,
+        rbBox,
+        subSection(t('envSection'), Object.keys(p.env || {}).length, envBox),
         subSection(t('unitsSection'), (p.units || []).length, pUnitsBox),
         subSection(t('logsSection'), Object.keys(p.logs || {}).length, pLogsBox),
         renderCheckList(pMon, 'chain', t('monitorChainSection')),
         renderCheckList(pMon, 'dependencies', t('depsSection')),
+        subSection(t('tlsSection'), tlsObj.host ? 1 : 0, tlsBox),
       );
     });
 
@@ -1944,12 +2509,13 @@ async function route() {
   let projectId = defaultPid;
   let tab = 'deploy';
   let runId = null;
+  let stepIdx = null;
   let unitsTarget = null;
 
   if (hash === '/settings') {
     tab = 'settings';
   } else {
-    const m = /^\/p\/([a-z0-9-]+)(?:\/(monitor|units|logs)(?:\/([^/]+))?|\/r\/([0-9a-f-]+))?$/u.exec(hash);
+    const m = /^\/p\/([a-z0-9-]+)(?:\/(monitor|units|logs)(?:\/([^/]+))?|\/r\/([0-9a-f-]+)(?:\/s\/(\d+))?)?$/u.exec(hash);
     if (m) {
       projectId = m[1];
       if (m[2] === 'logs') {
@@ -1960,6 +2526,7 @@ async function route() {
         if (m[2] === 'units' && m[3]) unitsTarget = { kind: 'unit', id: decodeURIComponent(m[3]) };
       }
       if (m[4]) runId = m[4];
+      if (m[5] !== undefined) stepIdx = Number(m[5]);
     }
   }
 
@@ -1970,6 +2537,7 @@ async function route() {
   if (tab === 'monitor') view = monitorView(projectId, hdr);
   else if (tab === 'units') view = unitsView(projectId, hdr, unitsTarget);
   else if (tab === 'settings') view = settingsView(hdr);
+  else if (runId && stepIdx !== null) view = stepLogView(projectId, runId, stepIdx, hdr);
   else view = deployView(projectId, runId, hdr);
 
   app.replaceChildren(hdr.header, view.el);

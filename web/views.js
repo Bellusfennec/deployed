@@ -72,7 +72,7 @@ export function showToast(message, level = 'info') {
   setTimeout(() => el.remove(), 2800);
 }
 
-export function pipelineView(run, { now = Date.now(), activeStep = null, onSelectStep = null } = {}) {
+export function pipelineView(run, { now = Date.now(), activeStep = null, onSelectStep = null, projectId = null } = {}) {
   const items = run.steps.map((step, idx) => {
     const end = step.finishedAt ? new Date(step.finishedAt).getTime() : now;
     const ms = step.startedAt ? end - new Date(step.startedAt).getTime() : null;
@@ -91,6 +91,20 @@ export function pipelineView(run, { now = Date.now(), activeStep = null, onSelec
             ? 'warn pulse'
             : 'muted';
     const isActive = activeStep === idx ? ' active' : '';
+    const extLink =
+      projectId && run?.id
+        ? h(
+            'a',
+            {
+              class: 'pipe-ext',
+              href: `#/p/${projectId}/r/${run.id}/s/${idx}`,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              title: t('openInNewTab'),
+            },
+            icon('externalLink', 'ico-sm'),
+          )
+        : null;
     return h(
       'li',
       null,
@@ -105,6 +119,7 @@ export function pipelineView(run, { now = Date.now(), activeStep = null, onSelec
         h('span', { class: 'name' }, stepName(step)),
         h('span', { class: 'state' }, step.status === 'failed' ? `${t('failed')} ${text}` : text),
       ),
+      extLink,
     );
   });
   return h('ol', { class: 'pipe-strip', 'aria-label': t('steps.fetch') }, items);
@@ -179,7 +194,7 @@ export class LogView {
   #steps = [];
   #ro;
 
-  constructor({ logRules = [], foldLines = 12, foldShow = 6 } = {}) {
+  constructor({ logRules = [], foldLines = 12, foldShow = 6, onToggleExpand = null } = {}) {
     this.#foldLines = foldLines;
     this.#foldShow = foldShow;
     if (logRules?.length) {
@@ -209,6 +224,9 @@ export class LogView {
     this.copyBtn = h('button', { type: 'button', class: 'btn', onclick: () => this.#copy() }, icon('copy', 'ico-sm'), t('copyLog'));
     this.dlBtn = h('button', { type: 'button', class: 'btn', onclick: () => this.#download() }, icon('download', 'ico-sm'), t('downloadLog'));
     this.downBtn = h('button', { type: 'button', class: 'btn', hidden: true, onclick: () => this.scrollToBottom(true) }, icon('arrowDown', 'ico-sm'), t('downBtn').replace(/^↓\s*/u, ''));
+    this.expandBtn = onToggleExpand
+      ? h('button', { type: 'button', class: 'btn ghost', title: t('expand'), onclick: () => onToggleExpand() }, icon('maximize', 'ico-sm'))
+      : null;
 
     this.pre = h('pre', { class: 'log', tabindex: '0', 'aria-label': t('log') });
     this.pre.classList.toggle('hide-noise', this.noise.checked);
@@ -259,7 +277,7 @@ export class LogView {
           this.filterInput,
           this.status,
         ),
-        h('div', { class: 'logbar-right' }, this.copyBtn, this.dlBtn, this.downBtn),
+        h('div', { class: 'logbar-right' }, this.copyBtn, this.dlBtn, this.downBtn, this.expandBtn),
       ),
       this.pre,
     );
@@ -289,6 +307,12 @@ export class LogView {
     this.#filterText = '';
     this.#rerender();
     return true;
+  }
+
+  setExpanded(expanded) {
+    if (!this.expandBtn) return;
+    this.expandBtn.title = expanded ? t('collapse') : t('expand');
+    this.expandBtn.replaceChildren(icon(expanded ? 'minimize' : 'maximize', 'ico-sm'));
   }
 
   setLive(text) {
