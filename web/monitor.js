@@ -12,31 +12,76 @@ const svgEl = (tag, attrs = {}, children = []) => {
   return el;
 };
 
-function sparkSvg(vals, maxVal = 100, mode = 'bars') {
+function sparkSvg(vals, maxVal = 100, mode = 'bars', { unit = '%', timestamps = [] } = {}) {
   const clean = vals.map((v) => (v == null ? 0 : v));
   if (!clean.length) return svgEl('svg', { viewBox: '0 0 100 26' });
   const w = 100 / clean.length;
   const mx = Math.max(maxVal, ...clean, 1);
+  const tipFor = (v, i) => {
+    const tm = timestamps[i] ? `${fmtTime(timestamps[i])} · ` : '';
+    return `${tm}${v}${unit}`;
+  };
   if (mode === 'line') {
+    const yOf = (v) => 23.5 - Math.min(20, (v / mx) * 20);
     const coords = clean.map((v, i) => ({
       x: (i + 0.5) * w,
-      y: 24 - Math.min(21, (v / mx) * 21),
+      slotX: i * w,
+      y: yOf(v),
+      v,
     }));
     const kids = [];
+    const nonNull = vals.filter((v) => v != null && Number.isFinite(v)).sort((a, b) => a - b);
+    if (nonNull.length > 2) {
+      const med = nonNull[nonNull.length >> 1];
+      const ym = yOf(med);
+      kids.push(svgEl('line', { class: 'line-med', x1: coords[0].x, y1: ym, x2: coords[coords.length - 1].x, y2: ym }));
+    }
     if (coords.length > 1) {
       const pts = coords.map((c) => `${c.x.toFixed(2)},${c.y.toFixed(2)}`).join(' ');
-      const area = `${coords[0].x.toFixed(2)},25 ${pts} ${coords[coords.length - 1].x.toFixed(2)},25`;
+      const area = `${coords[0].x.toFixed(2)},24.5 ${pts} ${coords[coords.length - 1].x.toFixed(2)},24.5`;
       kids.push(svgEl('polygon', { class: 'line-area', points: area }));
       kids.push(svgEl('polyline', { class: 'line-path', points: pts }));
     }
+    for (let i = 0; i < coords.length; i++) {
+      const c = coords[i];
+      const title = document.createElementNS(SVG_NS, 'title');
+      title.textContent = tipFor(c.v, i);
+      const hit = svgEl('rect', { class: 'line-hit', x: c.slotX.toFixed(2), y: 0, width: w.toFixed(2), height: 26 });
+      const gKids = [title, hit];
+      if (i === coords.length - 1) {
+        const markH = 2.6;
+        gKids.push(
+          svgEl('rect', {
+            class: 'line-mark last',
+            x: (c.x - Math.min(1.1, w * 0.28)).toFixed(2),
+            y: Math.max(1, Math.min(24 - markH, c.y - markH / 2)).toFixed(2),
+            width: Math.min(2.2, w * 0.56).toFixed(2),
+            height: markH,
+            rx: 0.6,
+          }),
+        );
+      }
+      kids.push(svgEl('g', {}, gKids));
+    }
     return svgEl('svg', { viewBox: '0 0 100 26', preserveAspectRatio: 'none' }, kids);
   }
-  const rects = [];
+  const groups = [];
   clean.forEach((v, i) => {
     const hh = v > 0 ? Math.max(1.5, (v / mx) * 26) : 0;
-    if (hh) rects.push(svgEl('rect', { x: i * w + w * 0.1, y: 26 - hh, width: w * 0.8, height: hh }));
+    if (!hh) return;
+    const title = document.createElementNS(SVG_NS, 'title');
+    title.textContent = tipFor(v, i);
+    const rect = svgEl('rect', {
+      class: i === clean.length - 1 ? 'last' : '',
+      x: i * w + w * 0.15,
+      y: 26 - hh,
+      width: w * 0.7,
+      height: hh,
+      rx: 0.6,
+    });
+    groups.push(svgEl('g', {}, [title, rect]));
   });
-  return svgEl('svg', { viewBox: '0 0 100 26', preserveAspectRatio: 'none' }, rects);
+  return svgEl('svg', { viewBox: '0 0 100 26', preserveAspectRatio: 'none' }, groups);
 }
 
 function latencyStripSvg(buckets) {
@@ -196,7 +241,7 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
     { class: 'vcard' },
     h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon('cpu', 'ico-sm'), 'CPU'), h('span', null, host.cores ? `${host.cores} cores` : '')),
     h('div', { class: 'v' }, cpuVal != null ? `${cpuVal}%` : '–', host.load != null ? h('small', null, `load ${host.load}`) : null),
-    sparkSvg(hs.map((x) => x.cpu), 100, vitalMode),
+    sparkSvg(hs.map((x) => x.cpu), 100, vitalMode, { timestamps: hs.map((x) => x.ts) }),
   );
   const ramCard = h(
     'div',
@@ -208,7 +253,7 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
       host.ram_pct != null ? `${host.ram_pct}%` : '–',
       host.ram_used_gb != null ? h('small', null, `${host.ram_used_gb}/${host.ram_total_gb} GB`) : null,
     ),
-    sparkSvg(hs.map((x) => x.ram), 100, vitalMode),
+    sparkSvg(hs.map((x) => x.ram), 100, vitalMode, { timestamps: hs.map((x) => x.ts) }),
   );
   const diskCls = clsPct(host.disk_pct);
   const barFill = h('i', { class: diskCls });

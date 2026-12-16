@@ -320,12 +320,14 @@ main.scroll { overflow: auto; padding-right: 2px; }
   gap: 4px;
 }
 .seg-tabs.mini button { padding: 1px 6px; font-size: 11px; }
-.line-area { fill: var(--acc); opacity: .16; }
+.line-area { fill: var(--acc); opacity: .14; }
 .line-path { fill: none; stroke: var(--acc); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
-.line-med { fill: none; stroke: var(--dim); stroke-width: 1; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
-.line-mark { fill: var(--acc); opacity: .85; }
+.line-med { fill: none; stroke: var(--dim); stroke-width: 1; stroke-dasharray: 3 3; opacity: .55; vector-effect: non-scaling-stroke; }
+.line-mark { fill: var(--acc); opacity: .9; }
+.line-mark.last { fill: var(--acc); opacity: 1; }
 .line-mark.f { fill: var(--bad); opacity: 1; }
-.line-hit { fill: transparent; cursor: pointer; }
+.line-hit { fill: transparent; }
+g.bar-click .line-hit { cursor: pointer; }
 .line-hit:hover + .line-mark, g.bar-click:hover .line-mark { opacity: 1; }
 g.bar-click:hover .line-hit { fill: rgba(88, 166, 255, .08); }
 .stat-grid {
@@ -579,19 +581,20 @@ tr.selected { background: rgba(88, 166, 255, .1); }
 .arr { color: var(--dim); }
 
 .vitals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 12px; min-width: 0; }
-.vcard { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; min-width: 0; overflow: hidden; }
+.vcard { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; min-width: 0; overflow: hidden; background: var(--surface); }
 .vcard .k { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--mute); font-size: 11px; min-width: 0; }
 .vcard .v { font-size: 16px; margin: 2px 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vcard .v small { color: var(--dim); font-size: 11px; margin-left: 6px; }
 .vcard > svg { display: block; width: 100%; height: 26px; }
-.vcard rect { fill: var(--acc); opacity: .65; }
+.vcard rect:not(.line-hit):not(.line-mark) { fill: var(--acc); opacity: .45; }
+.vcard rect.last:not(.line-mark) { opacity: 1; }
 .pbar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 10px; }
 .pbar > i { display: block; height: 100%; background: var(--acc); }
 .pbar > i.warn { background: var(--warn); }
 .pbar > i.bad { background: var(--bad); }
 
-.groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr)); gap: 14px; min-width: 0; }
-.grp { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; overflow: hidden; }
+.groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; min-width: 0; }
+.grp { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; overflow: hidden; background: var(--surface); }
 .grp-h {
   font-size: 12px;
   color: var(--mute);
@@ -625,7 +628,7 @@ tr.selected { background: rgba(88, 166, 255, .1); }
 .strip rect.u-muted { fill: var(--dim); opacity: .5; }
 .strip rect.u-none { fill: var(--line); opacity: .45; }
 
-.inc-box { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; }
+.inc-box { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; background: var(--surface); }
 .inc-row {
   display: grid;
   grid-template-columns: 160px minmax(118px, auto) minmax(0, 1fr);
@@ -803,6 +806,10 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   .deploy-grid #panel { max-height: none; overflow: visible; }
 }
 
+@media (max-width: 1350px) {
+  .groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media (max-width: 900px) {
   .vitals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .groups { grid-template-columns: minmax(0, 1fr); }
@@ -885,6 +892,10 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   font: inherit;
   font-size: 12px;
 }
+@media (max-width: 1350px) {
+  .groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 @media (max-width: 900px) {
   .step-row-ext { grid-template-columns: 1fr 1fr; }
 }

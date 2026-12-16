@@ -41,8 +41,8 @@ export function barsSvg(pts, slots = 30, onSelect = null) {
     const title = document.createElementNS(SVG_NS, 'title');
     title.textContent = p.tip || '';
     const kids = [title];
-    if (H > F) kids.push(svgEl('rect', { class: cls, x, y: 26 - H, width: bw, height: H - F }));
-    if (F) kids.push(svgEl('rect', { class: 'f', x, y: 26 - F, width: bw, height: F }));
+    if (H > F) kids.push(svgEl('rect', { class: cls, x, y: 26 - H, width: bw, height: H - F, rx: 0.6 }));
+    if (F) kids.push(svgEl('rect', { class: 'f', x, y: 26 - F, width: bw, height: F, rx: 0.6 }));
     const g = svgEl('g', p.runId && onSelect ? { class: 'bar-click' } : {}, kids);
     if (p.runId && onSelect) g.addEventListener('click', () => onSelect(p.runId, p.commit));
     return g;
@@ -73,20 +73,27 @@ export function lineSvg(pts, slots = 30, onSelect = null, medVal = null) {
     kids.push(svgEl('polygon', { class: 'line-area', points: areaPts }));
     kids.push(svgEl('polyline', { class: 'line-path', points: linePts }));
   }
-  for (const c of coords) {
+  for (let i = 0; i < coords.length; i++) {
+    const c = coords[i];
+    const isLast = i === coords.length - 1;
     const title = document.createElementNS(SVG_NS, 'title');
     title.textContent = c.p.tip || '';
     const hit = svgEl('rect', { class: 'line-hit', x: c.slotX.toFixed(2), y: 0, width: w.toFixed(2), height: 26 });
-    const markH = c.p.f ? 3.5 : 2.2;
-    const mark = svgEl('rect', {
-      class: `line-mark${c.p.f ? ' f' : ''}`,
-      x: (c.x - Math.min(0.9, w * 0.25)).toFixed(2),
-      y: Math.max(1, Math.min(24 - markH, c.y - markH / 2)).toFixed(2),
-      width: Math.min(1.8, w * 0.5).toFixed(2),
-      height: markH,
-      rx: 0.4,
-    });
-    const g = svgEl('g', c.p.runId && onSelect ? { class: 'bar-click' } : {}, [title, hit, mark]);
+    const gKids = [title, hit];
+    if (c.p.f || isLast) {
+      const markH = c.p.f ? 3.2 : 2.6;
+      gKids.push(
+        svgEl('rect', {
+          class: `line-mark${c.p.f ? ' f' : ' last'}`,
+          x: (c.x - Math.min(1.1, w * 0.28)).toFixed(2),
+          y: Math.max(1, Math.min(24 - markH, c.y - markH / 2)).toFixed(2),
+          width: Math.min(2.2, w * 0.56).toFixed(2),
+          height: markH,
+          rx: 0.6,
+        }),
+      );
+    }
+    const g = svgEl('g', c.p.runId && onSelect ? { class: 'bar-click' } : {}, gKids);
     if (c.p.runId && onSelect) g.addEventListener('click', () => onSelect(c.p.runId, c.p.commit));
     kids.push(g);
   }
