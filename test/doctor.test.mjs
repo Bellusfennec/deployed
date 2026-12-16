@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { normalizeConfig } from '../src/config.mjs';
-import { diagnoseAll, diagnosePathAccess, diagnoseProject, escapeSudoersCmd, extractSudoCommands, probePath, renderSudoers } from '../src/doctor.mjs';
+import { checkPackageManager, diagnoseAll, diagnosePathAccess, diagnoseProject, escapeSudoersCmd, extractSudoCommands, probePath, renderSudoers } from '../src/doctor.mjs';
 import { git } from '../src/git.mjs';
 import { createApp } from '../src/server.mjs';
 
@@ -157,5 +157,25 @@ describe('doctor diagnostics', () => {
     assert.match(rendered, /^Defaults:deploy listpw=never$/mu);
     assert.match(rendered, /deploy ALL=\(root\) NOPASSWD: \/usr\/bin\/chown -R deploy\\:deploygit \/srv\/app/u);
     assert.match(rendered, /deploy ALL=\(root\) NOPASSWD: \/usr\/bin\/chmod -R u\+rwX\\,g\+rwX \/srv\/app/u);
+  });
+
+  it('checkPackageManager validates matching and mismatched major versions', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deployed-doc-pm-'));
+    try {
+      assert.equal(await checkPackageManager(dir), null);
+
+      await writeFile(join(dir, 'package.json'), JSON.stringify({ packageManager: 'yarn@4.19.0' }), 'utf8');
+
+      const okRes = await checkPackageManager(dir, { runner: async () => ({ stdout: '4.19.0\n' }) });
+      assert.equal(okRes.ok, true);
+      assert.match(okRes.detail, /yarn 4\.19\.0/u);
+
+      const badRes = await checkPackageManager(dir, { runner: async () => ({ stdout: '1.22.22\n' }) });
+      assert.equal(badRes.ok, false);
+      assert.match(badRes.detail, /requires yarn@4\.19\.0/u);
+      assert.match(badRes.fix, /corepack prepare yarn@4\.19\.0 --activate/u);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -192,6 +192,7 @@ export class LogView {
   #foldShow = 6;
   #filterText = '';
   #steps = [];
+  #errIdx = -1;
   #ro;
 
   constructor({ logRules = [], foldLines = 12, foldShow = 6, onToggleExpand = null } = {}) {
@@ -220,7 +221,9 @@ export class LogView {
         this.#rerender();
       },
     });
+    this.matchInfo = h('span', { class: 'muted small' });
     this.status = h('span', { class: 'muted small' });
+    this.errBtn = h('button', { type: 'button', class: 'btn ghost err-jump', hidden: true, title: t('jumpToError'), onclick: () => this.jumpToError() }, icon('alertTriangle', 'ico-sm'), t('jumpToError'));
     this.copyBtn = h('button', { type: 'button', class: 'btn', onclick: () => this.#copy() }, icon('copy', 'ico-sm'), t('copyLog'));
     this.dlBtn = h('button', { type: 'button', class: 'btn', onclick: () => this.#download() }, icon('download', 'ico-sm'), t('downloadLog'));
     this.downBtn = h('button', { type: 'button', class: 'btn', hidden: true, onclick: () => this.scrollToBottom(true) }, icon('arrowDown', 'ico-sm'), t('downBtn').replace(/^↓\s*/u, ''));
@@ -275,9 +278,10 @@ export class LogView {
           { class: 'logbar-left' },
           h('label', null, this.noise, t('hideNoise')),
           this.filterInput,
+          this.matchInfo,
           this.status,
         ),
-        h('div', { class: 'logbar-right' }, this.copyBtn, this.dlBtn, this.downBtn, this.expandBtn),
+        h('div', { class: 'logbar-right' }, this.errBtn, this.copyBtn, this.dlBtn, this.downBtn, this.expandBtn),
       ),
       this.pre,
     );
@@ -373,8 +377,24 @@ export class LogView {
     return '';
   }
 
+  jumpToError() {
+    const errs = [...this.pre.querySelectorAll('.bad')];
+    if (!errs.length) return;
+    this.#errIdx = (this.#errIdx + 1) % errs.length;
+    const el = errs[this.#errIdx];
+    this.#stick = false;
+    el.scrollIntoView({ block: 'center' });
+    el.classList.remove('err-flash');
+    void el.offsetWidth;
+    el.classList.add('err-flash');
+    setTimeout(() => el.classList.remove('err-flash'), 900);
+  }
+
   #rerender() {
+    this.#errIdx = -1;
     if (!this.#raw) {
+      this.matchInfo.textContent = '';
+      this.errBtn.hidden = true;
       this.pre.replaceChildren(h('span', { class: 'dim' }, t('noLog')));
       return;
     }
@@ -383,10 +403,13 @@ export class LogView {
     if (lines[lines.length - 1] === '') lines.pop();
     const journalRe = /^(\w{3} +\d+) (\d\d:\d\d:\d\d) \S+ \S+?: (.*)$/u;
     let lastDay = '';
+    let matched = 0;
+    let hasBad = false;
 
     for (let idx = 0; idx < lines.length; idx++) {
       const raw = lines[idx];
       if (this.#filterText && !raw.toLowerCase().includes(this.#filterText)) continue;
+      matched += 1;
 
       const jm = journalRe.exec(raw);
       const day = jm ? jm[1] : '';
@@ -411,6 +434,7 @@ export class LogView {
       }
 
       const cls = this.#classify(msg);
+      if (cls === 'bad') hasBad = true;
       const row = h('div', { class: `lrow ${cls}` });
       if (tm) row.append(h('span', { class: 'tm' }, `${tm} `));
 
@@ -430,6 +454,8 @@ export class LogView {
       frag.append(row);
     }
 
+    this.matchInfo.textContent = this.#filterText ? `${matched}/${lines.length}` : '';
+    this.errBtn.hidden = !hasBad;
     this.pre.replaceChildren(frag);
     requestAnimationFrame(() => {
       if (this.#stick) this.scrollToBottom();

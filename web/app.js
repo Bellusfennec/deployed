@@ -32,6 +32,21 @@ async function api(path, { method = 'GET', body } = {}) {
 }
 
 const app = document.getElementById('app');
+
+function setTabStatus(state, projectName = '') {
+  const baseTitle = meta?.ui?.title || 'deployed';
+  const prefix = state === 'running' ? '⏳ ' : state === 'success' ? '✓ ' : state === 'failed' ? '✕ ' : '';
+  document.title = prefix ? `${prefix}${projectName ? `${projectName} · ` : ''}${baseTitle}` : baseTitle;
+  const link = document.querySelector('link[rel="icon"]');
+  if (!link) return;
+  if (!prefix) {
+    link.href = 'favicon.svg';
+    return;
+  }
+  const color = state === 'running' ? '#58a6ff' : state === 'success' ? '#3fb950' : '#f85149';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="${color}"/></svg>`;
+  link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
 const storeGet = (k) => {
   try {
     return localStorage.getItem(k);
@@ -681,6 +696,8 @@ function deployView(projectId, routeRunId, hdr) {
   let activeStepIdx = null;
   let stream = null;
   let drawerMode = null;
+  let drawerLogView = null;
+  let drawerTimer = null;
   let stepTick = null;
   let pollTimer = null;
   let destroyed = false;
@@ -704,8 +721,31 @@ function deployView(projectId, routeRunId, hdr) {
     stream = null;
   }
 
+  function clearDrawerExtras() {
+    clearTimeout(drawerTimer);
+    drawerTimer = null;
+    drawerLogView?.destroy();
+    drawerLogView = null;
+    drawerBody.classList.remove('has-log');
+  }
+
+  function mountDrawerLog(text, { live = false } = {}) {
+    clearDrawerExtras();
+    drawerBody.classList.add('has-log');
+    drawerLogView = new LogView({
+      logRules: meta?.ui?.logRules,
+      foldLines: meta?.ui?.foldLines,
+      foldShow: meta?.ui?.foldShow,
+    });
+    drawerLogView.setText(text || '');
+    if (live) drawerLogView.setLive(t('live'));
+    drawerBody.replaceChildren(drawerLogView.el);
+    return drawerLogView;
+  }
+
   function closeDrawer() {
     if (drawer.hidden && !drawerExpanded) return false;
+    clearDrawerExtras();
     drawer.hidden = true;
     drawerExpanded = false;
     drawerMode = null;
@@ -720,6 +760,7 @@ function deployView(projectId, routeRunId, hdr) {
       closeDrawer();
       return;
     }
+    clearDrawerExtras();
     if (logExpanded) {
       logExpanded = false;
       logView.setExpanded(false);
@@ -740,6 +781,7 @@ function deployView(projectId, routeRunId, hdr) {
     try {
       await loader();
     } catch (err) {
+      clearDrawerExtras();
       drawerBody.replaceChildren(h('div', { class: 'error' }, err.message));
     }
   }
@@ -820,7 +862,23 @@ function deployView(projectId, routeRunId, hdr) {
               activeStepIdx = idx;
               drawPipeline(run);
               const res = await api(`projects/${projectId}/runs/${run.id}/steps/${idx}/log`);
-              drawerBody.replaceChildren(h('pre', { class: 'log' }, res.text || t('noLog')));
+              const isRunning = shownRun && !['success', 'failed', 'cancelled'].includes(shownRun.status);
+              const lv = mountDrawerLog(res.text || '', { live: isRunning });
+              const pollStep = async () => {
+                if (destroyed || drawerMode !== `step-${idx}` || drawer.hidden) return;
+                const stillRunning = shownRun && !['success', 'failed', 'cancelled'].includes(shownRun.status);
+                try {
+                  const next = await api(`projects/${projectId}/runs/${run.id}/steps/${idx}/log`);
+                  if (drawerMode === `step-${idx}` && !drawer.hidden) {
+                    lv.setText(next.text || '');
+                    lv.setLive(stillRunning ? t('live') : '');
+                  }
+                } catch { /* ignore */ }
+                if (stillRunning && drawerMode === `step-${idx}` && !drawer.hidden) {
+                  drawerTimer = setTimeout(pollStep, 2000);
+                }
+              };
+              if (isRunning) drawerTimer = setTimeout(pollStep, 2000);
             },
             { title: stepName(s), extHref: `#/p/${projectId}/r/${run.id}/s/${idx}` },
           );
@@ -842,6 +900,7 @@ function deployView(projectId, routeRunId, hdr) {
       logView.setSteps(run.steps);
       drawPipeline(run);
       const finished = ['success', 'failed', 'cancelled'].includes(run.status);
+      setTabStatus(run.status, latest?.name || projectId);
       updatePermBanner(run, latest);
       if (finished) {
         const { text } = await api(`projects/${projectId}/runs/${runId}/log`);
@@ -857,6 +916,7 @@ function deployView(projectId, routeRunId, hdr) {
           shownRun = r;
           logView.setSteps(r.steps);
           drawPipeline(r);
+          setTabStatus(r.status, latest?.name || projectId);
           updatePermBanner(r, latest);
           if (['success', 'failed', 'cancelled'].includes(r.status)) {
             closeStream();
@@ -878,6 +938,21 @@ function deployView(projectId, routeRunId, hdr) {
   function renderSubnavLinks(p, logsList) {
     const L = latestTimings[latestTimings.length - 1];
     const items = [];
+    if (p?.branch) {
+      let brCls = 'muted';
+      let brText = p.branch;
+      if (p.heldSha && p.remoteSha === p.heldSha) {
+        brCls = 'warn';
+        brText = `${p.branch} · ${t('branchHeld')}`;
+      } else if (p.remoteSha && p.deployedSha && p.remoteSha !== p.deployedSha) {
+        brCls = 'ok';
+        brText = `${p.branch} · ${t('branchBehind')}`;
+      } else if (p.deployedSha) {
+        brCls = 'ok';
+        brText = `${p.branch} · ${t('branchUpToDate')}`;
+      }
+      items.push(h('span', { class: 'branch-chip' }, h('i', { class: `dot ${brCls}` }), brText));
+    }
     if (L) {
       const st = L.ok ? 'ok' : 'bad';
       const statusSpan = h(
@@ -909,7 +984,7 @@ function deployView(projectId, routeRunId, hdr) {
                 `log-${l.id}`,
                 async () => {
                   const res = await api(`logs/${encodeURIComponent(l.id)}?project=${encodeURIComponent(projectId)}`);
-                  drawerBody.replaceChildren(h('pre', { class: 'log' }, res.text || t('noLog')));
+                  mountDrawerLog(res.text || '');
                 },
                 { title: `${l.label}.log`, extHref: `#/p/${projectId}/logs/${encodeURIComponent(l.id)}` },
               ),
@@ -1047,7 +1122,7 @@ function deployView(projectId, routeRunId, hdr) {
               'daemon',
               async () => {
                 const res = await api('daemon/log');
-                drawerBody.replaceChildren(h('pre', { class: 'log' }, (res.lines || []).join('\n') || t('noLog')));
+                mountDrawerLog((res.lines || []).join('\n'));
               },
               { title: t('daemonLog') },
             ),
@@ -1093,8 +1168,10 @@ function deployView(projectId, routeRunId, hdr) {
       clearTimeout(pollTimer);
       clearInterval(chartsTimer);
       clearInterval(stepTick);
+      clearDrawerExtras();
       closeStream();
       logView.destroy();
+      setTabStatus('idle');
     },
   };
 }
@@ -1532,13 +1609,44 @@ function renderDoctorReport(rep, { projectId = null } = {}) {
 
 function settingsView(hdr) {
   let mode = 'form'; // 'form' | 'json'
+  let formTab = 'server'; // 'server' | 'monitor' | 'projects'
   let rawCfg = null;
   let savedAuthObj = null;
+  let dirty = false;
 
   const errEl = h('div', { class: 'toast-error', hidden: true });
+  const dirtyBadge = h('span', { class: 'dirty-badge', hidden: true }, `• ${t('unsaved')}`);
+  const setDirty = (val) => {
+    dirty = Boolean(val);
+    dirtyBadge.hidden = !dirty;
+  };
+  const onBeforeUnload = (e) => {
+    if (!dirty) return;
+    e.preventDefault();
+    e.returnValue = '';
+  };
+  window.addEventListener('beforeunload', onBeforeUnload);
+
   const formTabBtn = h('button', { type: 'button', class: 'active', onclick: () => switchMode('form') }, icon('layout', 'ico-sm'), t('tabForm'));
   const jsonTabBtn = h('button', { type: 'button', onclick: () => switchMode('json') }, icon('code', 'ico-sm'), t('tabJson'));
   const segTabs = h('div', { class: 'seg-tabs' }, formTabBtn, jsonTabBtn);
+
+  const subTabBtns = ['server', 'monitor', 'projects'].map((key) =>
+    h(
+      'button',
+      {
+        type: 'button',
+        class: key === formTab ? 'active' : '',
+        onclick: () => {
+          formTab = key;
+          subTabBtns.forEach((b, idx) => b.classList.toggle('active', ['server', 'monitor', 'projects'][idx] === formTab));
+          syncFormTabVisibility();
+        },
+      },
+      t(key === 'server' ? 'settingsTabServer' : key === 'monitor' ? 'settingsTabMonitor' : 'settingsTabProjects'),
+    ),
+  );
+  const formSubTabs = h('div', { class: 'seg-tabs settings-subtabs' }, ...subTabBtns);
 
   const fmtBtn = h('button', {
     type: 'button',
@@ -1583,8 +1691,30 @@ function settingsView(hdr) {
     autocorrect: 'off',
     autocapitalize: 'off',
     hidden: true,
+    oninput: () => {
+      setDirty(true);
+      try {
+        JSON.parse(editor.value);
+        errEl.hidden = true;
+        saveBtn.disabled = false;
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+        saveBtn.disabled = true;
+      }
+    },
   });
   const formBody = h('div', { class: 'settings-box' });
+  formBody.addEventListener('input', () => setDirty(true));
+  formBody.addEventListener('change', () => setDirty(true));
+  let serverCardEl = null;
+  let monitorCardEl = null;
+  let projectsWrapEl = null;
+  function syncFormTabVisibility() {
+    if (serverCardEl) serverCardEl.hidden = formTab !== 'server';
+    if (monitorCardEl) monitorCardEl.hidden = formTab !== 'monitor';
+    if (projectsWrapEl) projectsWrapEl.hidden = formTab !== 'projects';
+  }
 
   const doctorBody = h('div', { class: 'doctor-body' });
   const doctorBadge = h('span', { class: 'pill muted' }, t('doctorChecking'));
@@ -2074,10 +2204,10 @@ function settingsView(hdr) {
     };
     drawGlobalLogs();
 
-    const generalCard = h(
+    const serverCard = h(
       'section',
       { class: 'form-card' },
-      h('h3', null, h('span', { class: 'k-ico' }, icon('palette', 'ico-sm'), 'UI, Server & Monitor')),
+      h('h3', null, h('span', { class: 'k-ico' }, icon('palette', 'ico-sm'), t('settingsTabServer'))),
       h(
         'div',
         { class: 'form-grid' },
@@ -2095,23 +2225,37 @@ function settingsView(hdr) {
         h('div', { class: 'form-row' }, h('label', null, t('cookieSecure')), cookieSecSel),
         h('div', { class: 'form-row' }, h('label', null, t('foldLines')), foldLinesIn),
         h('div', { class: 'form-row' }, h('label', null, t('foldShow')), foldShowIn),
-        h('div', { class: 'form-row' }, h('label', null, t('monInterval')), monInt),
-        h('div', { class: 'form-row' }, h('label', null, t('monRetentionDays')), monRetIn),
-        h('div', { class: 'form-row' }, h('label', null, t('monTlsWarnDays')), monTlsWarnIn),
         h('div', { class: 'form-row' }, h('label', null, t('customCss')), customCssIn),
         h('div', { class: 'form-row span-2' }, h('label', null, t('allowedHosts')), hostsIn),
       ),
       h(
         'div',
         { class: 'prefs-row' },
-        h('label', { class: 'form-check' }, monEn, t('monEnabled')),
-        h('label', { class: 'form-check' }, monGwEn, t('monGateway')),
         h('label', { class: 'form-check' }, trustProxyIn, t('trustProxy')),
         h('label', { class: 'form-check' }, autoRel, t('autoReload')),
         h('label', { class: 'form-check' }, webUp, t('webUpdate')),
       ),
       subSection(t('linksSection'), (ui.links || []).length, linksBox),
       subSection(t('logRulesSection'), (ui.logRules || []).length, rulesBox),
+    );
+
+    const monitorCard = h(
+      'section',
+      { class: 'form-card' },
+      h('h3', null, h('span', { class: 'k-ico' }, icon('activity', 'ico-sm'), t('settingsTabMonitor'))),
+      h(
+        'div',
+        { class: 'form-grid' },
+        h('div', { class: 'form-row' }, h('label', null, t('monInterval')), monInt),
+        h('div', { class: 'form-row' }, h('label', null, t('monRetentionDays')), monRetIn),
+        h('div', { class: 'form-row' }, h('label', null, t('monTlsWarnDays')), monTlsWarnIn),
+      ),
+      h(
+        'div',
+        { class: 'prefs-row' },
+        h('label', { class: 'form-check' }, monEn, t('monEnabled')),
+        h('label', { class: 'form-check' }, monGwEn, t('monGateway')),
+      ),
       subSection(t('monHostSection'), monHost.enabled !== false ? 1 : 0, hostBox),
       subSection(t('monExternalSection'), monExt.enabled !== false ? 1 : 0, extBox),
       subSection(t('monLanTargetsSection'), (mon.lanTargets || []).length, lanBox),
@@ -2399,7 +2543,11 @@ function settingsView(hdr) {
       t('addProject').replace(/^\+\s*/u, ''),
     );
 
-    formBody.replaceChildren(generalCard, ...projCards, addProjBtn);
+    serverCardEl = serverCard;
+    monitorCardEl = monitorCard;
+    projectsWrapEl = h('div', { class: 'settings-box' }, ...projCards, addProjBtn);
+    formBody.replaceChildren(serverCard, monitorCard, projectsWrapEl);
+    syncFormTabVisibility();
   }
 
   function switchMode(next) {
@@ -2417,8 +2565,10 @@ function settingsView(hdr) {
       }
     }
     mode = next;
+    saveBtn.disabled = false;
     formTabBtn.classList.toggle('active', mode === 'form');
     jsonTabBtn.classList.toggle('active', mode === 'json');
+    formSubTabs.hidden = mode !== 'form';
     formBody.hidden = mode !== 'form';
     editor.hidden = mode !== 'json';
     fmtBtn.hidden = mode !== 'json';
@@ -2427,12 +2577,14 @@ function settingsView(hdr) {
   }
 
   async function saveAll() {
+    if (saveBtn.disabled) return;
     errEl.hidden = true;
     try {
       const parsed = mode === 'json' ? JSON.parse(editor.value) : rawCfg;
       await api('config', { method: 'PUT', body: { config: parsed } });
       rawCfg = parsed;
       editor.value = JSON.stringify(parsed, null, 2);
+      setDirty(false);
       meta = await api('meta');
       applyUiConfig(meta.ui);
       showToast(t('savedReloaded'), 'ok');
@@ -2450,7 +2602,8 @@ function settingsView(hdr) {
     { class: 'settings-box' },
     prefs,
     doctorBox,
-    h('div', { class: 'subnav' }, h('strong', null, t('configTitle')), segTabs, h('div', { class: 'nav-actions' }, pasteBtn, fmtBtn, saveBtn)),
+    h('div', { class: 'subnav' }, h('strong', null, t('configTitle')), segTabs, dirtyBadge, h('div', { class: 'nav-actions' }, pasteBtn, fmtBtn, saveBtn)),
+    formSubTabs,
     errEl,
     formBody,
     editor,
@@ -2461,6 +2614,7 @@ function settingsView(hdr) {
       rawCfg = res.config;
       editor.value = JSON.stringify(rawCfg, null, 2);
       renderForm();
+      setDirty(false);
       runDoctor();
       hdr.setTs(true);
     })
@@ -2469,7 +2623,18 @@ function settingsView(hdr) {
       errEl.hidden = false;
     });
 
-  return { el: box, destroy() {} };
+  return {
+    el: box,
+    onKey(e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        saveAll();
+      }
+    },
+    destroy() {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    },
+  };
 }
 
 let retryTimer = null;
@@ -2547,6 +2712,10 @@ window.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     openCommandPalette();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    view?.onKey?.(e);
     return;
   }
   if (cmdBackdrop) return;

@@ -157,6 +157,54 @@ function projectNeedsSudo(project) {
   return hasSudoStep || hasControlUnit;
 }
 
+/** Checks if the active yarn/pnpm/npm major version matches package.json "packageManager". */
+export async function checkPackageManager(workdir, { runner = execFileAsync } = {}) {
+  let raw;
+  try {
+    raw = await readFile(join(workdir, 'package.json'), 'utf8');
+  } catch {
+    return null;
+  }
+  let pkg;
+  try {
+    pkg = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const m = typeof pkg?.packageManager === 'string'
+    ? /^(yarn|pnpm|npm)@(\d+(?:\.\d+)*)/u.exec(pkg.packageManager.trim())
+    : null;
+  if (!m) return null;
+  const [, tool, expected] = m;
+  const expectedMajor = expected.split('.')[0];
+  let actual = '';
+  try {
+    const { stdout } = await runner(tool, ['--version'], { cwd: workdir, timeout: 5000, windowsHide: true });
+    actual = String(stdout ?? '').trim().split(/\s+/u)[0] || '';
+  } catch {
+    actual = '';
+  }
+  const actualMajor = actual.split('.')[0];
+  if (!actual || actualMajor !== expectedMajor) {
+    const user = currentIdentity().user;
+    return {
+      id: 'pkg_manager',
+      label: 'packageManager',
+      ok: false,
+      level: 'bad',
+      detail: `package.json requires ${tool}@${expected}, but "${tool} --version" returned ${actual || 'not found'}`,
+      fix: `sudo corepack enable && sudo -u ${user} corepack prepare ${tool}@${expected} --activate`,
+    };
+  }
+  return {
+    id: 'pkg_manager',
+    label: 'packageManager',
+    ok: true,
+    level: 'ok',
+    detail: `${tool} ${actual} (matches ${tool}@${expected})`,
+  };
+}
+
 /** Runs filesystem, git remote, and sudo readiness checks for a single project. */
 export async function diagnoseProject(project) {
   const checks = [];
@@ -221,6 +269,8 @@ export async function diagnoseProject(project) {
             level: 'ok',
             detail: `${dir} (accessible)`,
           });
+          const pmCheck = await checkPackageManager(dir);
+          if (pmCheck) checks.push(pmCheck);
         }
       }
     }

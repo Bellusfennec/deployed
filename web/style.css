@@ -878,3 +878,24 @@ tr.selected { background: rgba(88, 166, 255, .1); }
 @media (max-width: 900px) {
   .step-row-ext { grid-template-columns: 1fr 1fr; }
 }
+
+.drawer-body.has-log { padding: 0; display: flex; flex-direction: column; overflow: hidden; }
+.drawer-body.has-log .logbox { border-top: 0; }
+.err-jump { color: var(--bad); }
+@keyframes err-flash {
+  0% { background: rgba(248, 81, 73, .32); }
+  100% { background: transparent; }
+}
+.err-flash { animation: err-flash .9s ease-out; }
+.dirty-badge { color: var(--warn); font-size: 12px; font-weight: 600; }
+.settings-subtabs { margin-bottom: 4px; align-self: flex-start; }
+.branch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--mute);
+}
