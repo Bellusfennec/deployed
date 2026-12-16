@@ -251,7 +251,11 @@ export function createApp({
       if (!onSelfUpdate || state.config.selfUpdate?.allowWebUpdate === false) {
         throw new HttpError(403, 'self-update disabled');
       }
-      return json(res, 200, await onSelfUpdate());
+      try {
+        return json(res, 200, await onSelfUpdate());
+      } catch (err) {
+        throw new HttpError(400, (err.stderr || err.message || 'update failed').trim().slice(0, 240));
+      }
     }
 
     if (path === '/api/daemon/log' && method === 'GET') {

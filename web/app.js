@@ -1192,9 +1192,35 @@ function settingsView(hdr) {
     },
   }, t('formatJson'));
 
+  const pasteBtn = h('button', {
+    type: 'button',
+    class: 'btn',
+    hidden: true,
+    onclick: async () => {
+      errEl.hidden = true;
+      try {
+        const text = await navigator.clipboard.readText();
+        editor.focus();
+        editor.value = text;
+        showToast('OK', 'ok');
+      } catch {
+        errEl.textContent = t('pasteDenied');
+        errEl.hidden = false;
+        editor.focus();
+      }
+    },
+  }, t('pasteJson'));
+
   const saveBtn = h('button', { type: 'button', class: 'btn primary', onclick: saveAll }, icon('save', 'ico-sm'), t('saveReload'));
 
-  const editor = h('textarea', { class: 'config-editor', spellcheck: 'false', hidden: true });
+  const editor = h('textarea', {
+    class: 'config-editor',
+    spellcheck: 'false',
+    autocomplete: 'off',
+    autocorrect: 'off',
+    autocapitalize: 'off',
+    hidden: true,
+  });
   const formBody = h('div', { class: 'settings-box' });
 
   const tzInput = h('input', { type: 'text', value: getTimezone(), placeholder: 'local / Europe/Moscow / UTC' });
@@ -1215,12 +1241,82 @@ function settingsView(hdr) {
     h('span', { class: 'kbd-hint' }, t('shortcutsHint')),
   );
 
+  function subSection(title, count, bodyEl) {
+    return h(
+      'details',
+      { class: 'form-sub' },
+      h('summary', null, `${title} (${count})`),
+      h('div', { class: 'form-sub-body' }, bodyEl),
+    );
+  }
+
+  function renderCheckList(owner, key, title) {
+    const box = h('div', { class: 'form-sub-body' });
+    const draw = () => {
+      const list = owner[key] || [];
+      box.replaceChildren(
+        ...list.map((c, idx) => {
+          const targetVal = c.url || c.unit || c.host || c.command || '';
+          return h(
+            'div',
+            { class: 'mini-row' },
+            h(
+              'select',
+              {
+                onchange: (e) => {
+                  c.type = e.target.value;
+                },
+              },
+              ...['http', 'systemd', 'tcp', 'dns', 'command'].map((tp) => h('option', { value: tp, selected: (c.type || 'http') === tp }, tp)),
+            ),
+            h('input', { type: 'text', value: c.label || '', placeholder: 'label', oninput: (e) => { c.label = e.target.value; } }),
+            h('input', {
+              type: 'text',
+              value: targetVal,
+              placeholder: 'url / unit / host / cmd',
+              oninput: (e) => {
+                const v = e.target.value;
+                delete c.url;
+                delete c.unit;
+                delete c.host;
+                delete c.command;
+                const tp = c.type || 'http';
+                if (tp === 'systemd') c.unit = v;
+                else if (tp === 'tcp' || tp === 'dns') c.host = v;
+                else if (tp === 'command') c.command = v;
+                else c.url = v;
+              },
+            }),
+            h('button', { type: 'button', class: 'btn danger', onclick: () => { list.splice(idx, 1); draw(); } }, '×'),
+          );
+        }),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn',
+            onclick: () => {
+              owner[key] = owner[key] || [];
+              owner[key].push({ id: `chk_${owner[key].length + 1}`, label: 'check', type: 'http', url: 'http://127.0.0.1:3000/' });
+              draw();
+            },
+          },
+          icon('plus', 'ico-sm'),
+          t('addItem'),
+        ),
+      );
+    };
+    draw();
+    return subSection(title, (owner[key] || []).length, box);
+  }
+
   function renderForm() {
     if (!rawCfg) return;
     const ui = (rawCfg.ui = rawCfg.ui || {});
     const vars = (ui.customCssVars = ui.customCssVars || {});
     const mon = (rawCfg.monitor = rawCfg.monitor || {});
     const selfUp = (rawCfg.selfUpdate = rawCfg.selfUpdate || {});
+    const listen = (rawCfg.listen = rawCfg.listen || {});
     if (rawCfg.auth && typeof rawCfg.auth === 'object') savedAuthObj = rawCfg.auth;
 
     const titleIn = h('input', { type: 'text', value: ui.title || 'deployed', oninput: (e) => { ui.title = e.target.value; } });
@@ -1228,6 +1324,11 @@ function settingsView(hdr) {
       'select',
       { onchange: (e) => { ui.theme = e.target.value; } },
       ...['dark', 'light', 'auto'].map((v) => h('option', { value: v, selected: (ui.theme || 'dark') === v }, v)),
+    );
+    const langCfgSel = h(
+      'select',
+      { onchange: (e) => { ui.lang = e.target.value; } },
+      ...['en', 'ru'].map((v) => h('option', { value: v, selected: (ui.lang || 'en') === v }, v.toUpperCase())),
     );
     const accColor = h('input', {
       type: 'color',
@@ -1238,6 +1339,27 @@ function settingsView(hdr) {
       },
     });
     const tzCfg = h('input', { type: 'text', value: ui.timezone || 'local', oninput: (e) => { ui.timezone = e.target.value || 'local'; } });
+    const portIn = h('input', { type: 'number', min: '1', max: '65535', value: String(listen.port ?? 6767), oninput: (e) => { listen.port = Number(e.target.value) || 6767; } });
+    const baseIn = h('input', {
+      type: 'text',
+      value: rawCfg.basePath || '',
+      placeholder: '/deploy',
+      oninput: (e) => {
+        const v = e.target.value.trim();
+        if (v) rawCfg.basePath = v;
+        else delete rawCfg.basePath;
+      },
+    });
+    const hostsIn = h('input', {
+      type: 'text',
+      value: Array.isArray(rawCfg.allowedHosts) ? rawCfg.allowedHosts.join(', ') : '',
+      placeholder: 'deploy.example.com',
+      oninput: (e) => {
+        const list = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
+        if (list.length) rawCfg.allowedHosts = list;
+        else delete rawCfg.allowedHosts;
+      },
+    });
 
     const authEnabled = rawCfg.auth !== false && rawCfg.auth?.enabled !== false;
     const authSel = h(
@@ -1257,19 +1379,91 @@ function settingsView(hdr) {
     const autoRel = h('input', { type: 'checkbox', checked: selfUp.autoReloadCode !== false, onchange: (e) => { selfUp.autoReloadCode = e.target.checked; } });
     const webUp = h('input', { type: 'checkbox', checked: selfUp.allowWebUpdate !== false, onchange: (e) => { selfUp.allowWebUpdate = e.target.checked; } });
 
+    // Header links editor
+    const linksBox = h('div', { class: 'form-sub-body' });
+    const drawLinks = () => {
+      const list = ui.links || [];
+      linksBox.replaceChildren(
+        ...list.map((lk, idx) =>
+          h(
+            'div',
+            { class: 'mini-row narrow' },
+            h('input', { type: 'text', value: lk.label || '', placeholder: 'label', oninput: (e) => { lk.label = e.target.value; } }),
+            h('input', { type: 'text', value: lk.url || '', placeholder: 'https://...', oninput: (e) => { lk.url = e.target.value; } }),
+            h('span'),
+            h('button', { type: 'button', class: 'btn danger', onclick: () => { list.splice(idx, 1); drawLinks(); } }, '×'),
+          ),
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn',
+            onclick: () => {
+              ui.links = ui.links || [];
+              ui.links.push({ label: 'grafana', url: 'https://example.com' });
+              drawLinks();
+            },
+          },
+          icon('plus', 'ico-sm'),
+          t('addItem'),
+        ),
+      );
+    };
+    drawLinks();
+
+    // Global monitor units editor
+    const gUnitsBox = h('div', { class: 'form-sub-body' });
+    const drawGlobalUnits = () => {
+      const list = mon.units || [];
+      gUnitsBox.replaceChildren(
+        ...list.map((u, idx) => {
+          const obj = typeof u === 'string' ? { unit: u, label: u.replace(/\.service$/u, ''), allowControl: false } : u;
+          if (typeof u === 'string') list[idx] = obj;
+          return h(
+            'div',
+            { class: 'mini-row narrow' },
+            h('input', { type: 'text', value: obj.label || '', placeholder: 'label', oninput: (e) => { obj.label = e.target.value; } }),
+            h('input', { type: 'text', value: obj.unit || '', placeholder: 'nginx.service', oninput: (e) => { obj.unit = e.target.value; } }),
+            h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: obj.allowControl === true, onchange: (e) => { obj.allowControl = e.target.checked; } }), t('allowControl')),
+            h('button', { type: 'button', class: 'btn danger', onclick: () => { list.splice(idx, 1); drawGlobalUnits(); } }, '×'),
+          );
+        }),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn',
+            onclick: () => {
+              mon.units = mon.units || [];
+              mon.units.push({ id: `u_${mon.units.length + 1}`, label: 'nginx', unit: 'nginx.service', allowControl: false });
+              drawGlobalUnits();
+            },
+          },
+          icon('plus', 'ico-sm'),
+          t('addItem'),
+        ),
+      );
+    };
+    drawGlobalUnits();
+
     const generalCard = h(
       'section',
       { class: 'form-card' },
-      h('h3', null, h('span', { class: 'k-ico' }, icon('palette', 'ico-sm'), 'UI & General')),
+      h('h3', null, h('span', { class: 'k-ico' }, icon('palette', 'ico-sm'), 'UI, Server & Monitor')),
       h(
         'div',
         { class: 'form-grid' },
         h('div', { class: 'form-row' }, h('label', null, t('uiTitleLabel')), titleIn),
         h('div', { class: 'form-row' }, h('label', null, t('uiThemeDefault')), themeSel),
+        h('div', { class: 'form-row' }, h('label', null, t('defaultLang')), langCfgSel),
         h('div', { class: 'form-row' }, h('label', null, t('accentColor')), h('div', { class: 'color-pick' }, accColor, h('span', { class: 'muted small' }, vars['--acc'] || '#58a6ff'))),
         h('div', { class: 'form-row' }, h('label', null, t('timezone')), tzCfg),
         h('div', { class: 'form-row' }, h('label', null, t('authMode')), authSel),
+        h('div', { class: 'form-row' }, h('label', null, t('serverPort')), portIn),
+        h('div', { class: 'form-row' }, h('label', null, t('basePath')), baseIn),
         h('div', { class: 'form-row' }, h('label', null, t('monInterval')), monInt),
+        h('div', { class: 'form-row span-2' }, h('label', null, t('allowedHosts')), hostsIn),
       ),
       h(
         'div',
@@ -1278,6 +1472,8 @@ function settingsView(hdr) {
         h('label', { class: 'form-check' }, autoRel, t('autoReload')),
         h('label', { class: 'form-check' }, webUp, t('webUpdate')),
       ),
+      subSection(t('linksSection'), (ui.links || []).length, linksBox),
+      subSection(t('globalUnitsSection'), (mon.units || []).length, gUnitsBox),
     );
 
     const projCards = (rawCfg.projects || []).map((p, pIdx) => {
@@ -1293,6 +1489,7 @@ function settingsView(hdr) {
               { class: 'step-row' },
               h('input', { type: 'text', value: s.name || '', placeholder: 'name', oninput: (e) => { s.name = e.target.value; } }),
               h('input', { type: 'text', value: s.run || '', placeholder: 'command', oninput: (e) => { s.run = e.target.value; } }),
+              h('label', { class: 'form-check', title: t('continueOnError') }, h('input', { type: 'checkbox', checked: s.continueOnError === true, onchange: (e) => { s.continueOnError = e.target.checked; } }), 'soft'),
               h('button', { type: 'button', class: 'btn danger', onclick: () => { list.splice(sIdx, 1); renderSteps(); } }, '×'),
             ),
           ),
@@ -1300,6 +1497,78 @@ function settingsView(hdr) {
         );
       }
       renderSteps();
+
+      // Per-project units editor
+      const pUnitsBox = h('div', { class: 'form-sub-body' });
+      const drawProjUnits = () => {
+        const list = p.units || [];
+        pUnitsBox.replaceChildren(
+          ...list.map((u, idx) => {
+            const obj = typeof u === 'string' ? { id: u.replace(/\.service$/u, ''), label: u.replace(/\.service$/u, ''), unit: u, allowControl: false } : u;
+            if (typeof u === 'string') list[idx] = obj;
+            return h(
+              'div',
+              { class: 'mini-row narrow' },
+              h('input', { type: 'text', value: obj.label || '', placeholder: 'label', oninput: (e) => { obj.label = e.target.value; } }),
+              h('input', { type: 'text', value: obj.unit || '', placeholder: 'app.service', oninput: (e) => { obj.unit = e.target.value; obj.id = obj.id || e.target.value.replace(/\.service$/u, ''); } }),
+              h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: obj.allowControl === true, onchange: (e) => { obj.allowControl = e.target.checked; } }), t('allowControl')),
+              h('button', { type: 'button', class: 'btn danger', onclick: () => { list.splice(idx, 1); drawProjUnits(); } }, '×'),
+            );
+          }),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn',
+              onclick: () => {
+                p.units = p.units || [];
+                p.units.push({ id: `${p.id}-api`, label: `${p.id}-api`, unit: `${p.id}-api.service`, allowControl: true });
+                drawProjUnits();
+              },
+            },
+            icon('plus', 'ico-sm'),
+            t('addItem'),
+          ),
+        );
+      };
+      drawProjUnits();
+
+      // Per-project logs editor
+      const pLogsBox = h('div', { class: 'form-sub-body' });
+      const drawProjLogs = () => {
+        const entries = Object.entries(p.logs || {});
+        pLogsBox.replaceChildren(
+          ...entries.map(([key, val]) => {
+            const obj = typeof val === 'string' ? { path: val, label: key } : { ...val };
+            return h(
+              'div',
+              { class: 'mini-row' },
+              h('input', { type: 'text', value: obj.label || key, placeholder: 'label', oninput: (e) => { obj.label = e.target.value; p.logs[key] = obj; } }),
+              h('input', { type: 'text', value: obj.path || '', placeholder: '/var/log/app.log', oninput: (e) => { obj.path = e.target.value; p.logs[key] = obj; } }),
+              h('input', { type: 'text', value: obj.step || '', placeholder: 'step (optional)', oninput: (e) => { if (e.target.value) obj.step = e.target.value; else delete obj.step; p.logs[key] = obj; } }),
+              h('button', { type: 'button', class: 'btn danger', onclick: () => { delete p.logs[key]; drawProjLogs(); } }, '×'),
+            );
+          }),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn',
+              onclick: () => {
+                p.logs = p.logs || {};
+                const k = `log_${Object.keys(p.logs).length + 1}`;
+                p.logs[k] = { label: k, path: `/var/log/${p.id}.log` };
+                drawProjLogs();
+              },
+            },
+            icon('plus', 'ico-sm'),
+            t('addItem'),
+          ),
+        );
+      };
+      drawProjLogs();
+
+      const pMon = (p.monitor = p.monitor || {});
 
       return h(
         'section',
@@ -1318,6 +1587,7 @@ function settingsView(hdr) {
           h('div', { class: 'form-row' }, h('label', null, t('projName')), h('input', { type: 'text', value: p.name || p.id || '', oninput: (e) => { p.name = e.target.value; } })),
           h('div', { class: 'form-row span-2' }, h('label', null, t('projRepo')), h('input', { type: 'text', value: p.repo || '', oninput: (e) => { p.repo = e.target.value; } })),
           h('div', { class: 'form-row' }, h('label', null, t('projBranch')), h('input', { type: 'text', value: p.branch || 'main', oninput: (e) => { p.branch = e.target.value; } })),
+          h('div', { class: 'form-row' }, h('label', null, t('pollSeconds')), h('input', { type: 'number', min: '5', value: String(p.pollSeconds ?? 30), oninput: (e) => { p.pollSeconds = Number(e.target.value) || 30; } })),
           h(
             'div',
             { class: 'form-row' },
@@ -1336,12 +1606,44 @@ function settingsView(hdr) {
               h('option', { value: 'releases', selected: strat === 'releases' }, 'releases'),
             ),
           ),
+          h(
+            'div',
+            { class: 'form-row' },
+            h('label', null, t('autoRollback')),
+            h(
+              'select',
+              { onchange: (e) => { p.autoRollback = e.target.value; } },
+              ...['onHealthFail', 'onStepFail', 'off'].map((v) => h('option', { value: v, selected: (p.autoRollback || 'onHealthFail') === v }, v)),
+            ),
+          ),
+          h('div', { class: 'form-row' }, h('label', null, t('primaryUnit')), h('input', { type: 'text', value: p.primaryUnit || '', placeholder: `${p.id}.service`, oninput: (e) => { if (e.target.value) p.primaryUnit = e.target.value; else delete p.primaryUnit; } })),
+          h('div', { class: 'form-row' }, h('label', null, t('sshKey')), h('input', { type: 'text', value: p.sshKey || '', placeholder: '/home/deploy/.ssh/key', oninput: (e) => { if (e.target.value) p.sshKey = e.target.value; else delete p.sshKey; } })),
           strat === 'command'
             ? h('div', { class: 'form-row span-2' }, h('label', null, t('projWorkdir')), h('input', { type: 'text', value: p.workdir || '', oninput: (e) => { p.workdir = e.target.value; } }))
             : h('div', { class: 'form-row span-2' }, h('label', null, t('projReleaseDir')), h('input', { type: 'text', value: p.release?.dir || '', oninput: (e) => { p.release = p.release || {}; p.release.dir = e.target.value; } })),
+          h(
+            'div',
+            { class: 'form-row span-2' },
+            h('label', null, t('healthUrl')),
+            h('input', {
+              type: 'text',
+              value: p.release?.health?.url || '',
+              placeholder: 'http://127.0.0.1:3000/health',
+              oninput: (e) => {
+                const v = e.target.value.trim();
+                p.release = p.release || {};
+                if (v) p.release.health = { ...(p.release.health || {}), url: v };
+                else delete p.release.health;
+              },
+            }),
+          ),
         ),
         h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.autoDeploy !== false, onchange: (e) => { p.autoDeploy = e.target.checked; } }), t('projAutoDeploy')),
         stepsBox,
+        subSection(t('unitsSection'), (p.units || []).length, pUnitsBox),
+        subSection(t('logsSection'), Object.keys(p.logs || {}).length, pLogsBox),
+        renderCheckList(pMon, 'chain', t('monitorChainSection')),
+        renderCheckList(pMon, 'dependencies', t('depsSection')),
       );
     });
 
@@ -1391,6 +1693,8 @@ function settingsView(hdr) {
     formBody.hidden = mode !== 'form';
     editor.hidden = mode !== 'json';
     fmtBtn.hidden = mode !== 'json';
+    pasteBtn.hidden = mode !== 'json';
+    if (mode === 'json') requestAnimationFrame(() => editor.focus());
   }
 
   async function saveAll() {
@@ -1415,7 +1719,7 @@ function settingsView(hdr) {
     'main',
     { class: 'settings-box' },
     prefs,
-    h('div', { class: 'subnav' }, h('strong', null, t('configTitle')), segTabs, h('div', { class: 'nav-actions' }, fmtBtn, saveBtn)),
+    h('div', { class: 'subnav' }, h('strong', null, t('configTitle')), segTabs, h('div', { class: 'nav-actions' }, pasteBtn, fmtBtn, saveBtn)),
     errEl,
     formBody,
     editor,

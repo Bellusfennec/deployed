@@ -172,13 +172,33 @@ export class CodeWatcher {
 
   async selfUpdate({ scheduler, onRestart, log = () => {} }) {
     const before = await getCodeVersion(this.#root);
-    const { stdout, stderr } = await execFileAsync('git', ['-C', this.#root, 'pull', '--ff-only'], {
-      timeout: 60_000,
-      windowsHide: true,
-    });
+    const git = (...args) =>
+      execFileAsync('git', ['-c', `safe.directory=${this.#root}`, '-C', this.#root, ...args], {
+        timeout: 60_000,
+        windowsHide: true,
+      });
+
+    let outText = '';
+    try {
+      const { stdout, stderr } = await git('pull', '--ff-only');
+      outText = (stdout || stderr || '').trim();
+    } catch (err) {
+      const msg = `${err.stderr || ''}\n${err.message || ''}`;
+      if (!/Not possible to fast-forward|divergent branches|unrelated histories/iu.test(msg)) throw err;
+      const { stdout: dirty } = await git('status', '--porcelain');
+      if (dirty.trim()) throw new Error('Local changes in install directory prevent automatic update');
+      await git('fetch', 'origin');
+      try {
+        const { stdout, stderr } = await git('reset', '--hard', '@{u}');
+        outText = (stdout || stderr || '').trim();
+      } catch {
+        const { stdout, stderr } = await git('reset', '--hard', 'origin/main');
+        outText = (stdout || stderr || '').trim();
+      }
+    }
+
     await syntaxCheckAll(this.#root);
     const after = await getCodeVersion(this.#root);
-    const outText = (stdout || stderr || '').trim();
     const updated = before.hash !== after.hash || computeCodeSha(this.#root) !== this.#running.sha;
     if (updated) {
       log(`self-update: ${before.version} (${before.hash}) -> ${after.version} (${after.hash})`);
