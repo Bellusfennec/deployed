@@ -40,6 +40,7 @@ export async function buildEnv(project) {
   }
   const inherited = { ...process.env };
   for (const key of Object.keys(inherited)) if (key.startsWith('DEPLOYED_')) delete inherited[key];
+  delete inherited.NODE_ENV;
   const ssh = sshCommand(project);
   return {
     env: {

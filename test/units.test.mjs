@@ -123,6 +123,17 @@ describe('the environment of the steps', () => {
       delete process.env.DEPLOYED_PASSWORD_HASH;
     }
   });
+  it('does not leak daemon NODE_ENV into steps unless configured on the project', async () => {
+    const saved = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const { env } = await buildEnv({ ...base, env: {} });
+      assert.equal(env.NODE_ENV, undefined);
+    } finally {
+      if (saved === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = saved;
+    }
+  });
 });
 
 describe('the plan of a run', () => {
