@@ -1,0 +1,29 @@
+{
+  "listen": { "host": "127.0.0.1", "port": 6767 },
+  "dataDir": "/var/lib/deployed",
+  "auth": false,
+  "projects": [
+    {
+      "id": "compose-app",
+      "name": "Docker Compose App",
+      "repo": "https://github.com/org/compose-app.git",
+      "branch": "main",
+      "strategy": "command",
+      "workdir": "/opt/compose-app",
+      "autoRollback": "onHealthFail",
+      "steps": [
+        { "name": "build", "run": "docker compose build" },
+        { "name": "up", "run": "docker compose up -d" }
+      ],
+      "release": {
+        "health": { "url": "http://127.0.0.1:8080/health", "status": 200, "timeoutSec": 90, "intervalSec": 3 }
+      },
+      "monitor": {
+        "chain": [
+          { "id": "local", "label": "container", "type": "http", "url": "http://127.0.0.1:8080/health", "status": 200 },
+          { "id": "public", "label": "https", "type": "http", "url": "https://app.example.com/" }
+        ]
+      }
+    }
+  ]
+}

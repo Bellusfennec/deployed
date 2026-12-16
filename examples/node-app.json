@@ -1,0 +1,26 @@
+{
+  "listen": { "host": "127.0.0.1", "port": 6767 },
+  "dataDir": "/var/lib/deployed",
+  "auth": { "passwordHash": "PASTE the output of: node /opt/deployed/bin/deployed.mjs hash-password" },
+  "projects": [
+    {
+      "id": "site",
+      "name": "My site",
+      "repo": "git@github.com:OWNER/site.git",
+      "branch": "main",
+      "sshKey": "/home/deploy/.ssh/deployed_github",
+      "envFile": "/etc/site/build.env",
+      "steps": [
+        { "name": "Install", "run": "npm ci" },
+        { "name": "Test", "run": "npm test", "timeoutSec": 600 },
+        { "name": "Build", "run": "npm run build" }
+      ],
+      "release": {
+        "dir": "/opt/site",
+        "keep": 3,
+        "restart": "sudo systemctl restart site",
+        "health": { "url": "http://127.0.0.1:3000/health", "status": 200, "timeoutSec": 60 }
+      }
+    }
+  ]
+}

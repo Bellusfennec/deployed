@@ -1,0 +1,27 @@
+# deployed: watches git branches, builds and deploys new commits, serves the /deploy page.
+# User= is the account that already deploys your project (it needs the same sudo rights).
+[Unit]
+Description=deployed
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=deploy
+Group=deploy
+WorkingDirectory=/opt/deployed
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /opt/deployed/bin/deployed.mjs serve --config /etc/deployed/deployed.json
+Restart=always
+RestartSec=5
+# Allow reading journalctl for unit logs without root.
+SupplementaryGroups=systemd-journal
+# A stop lets a deploy in progress finish: killing it halfway could leave the server half-switched.
+TimeoutStopSec=15min
+KillMode=mixed
+# The steps run `sudo systemctl restart …` for the commands you allowed, so this must stay off.
+NoNewPrivileges=false
+# Builds write their caches under the user's home (yarn, npm), so the home stays writable.
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

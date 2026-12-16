@@ -1,0 +1,42 @@
+{
+  "name": "deployed",
+  "version": "1.0.0",
+  "description": "Watches git branches, builds and deploys new commits, monitors services, and serves a web UI.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Bellusfennec",
+  "homepage": "https://github.com/Bellusfennec/deployed",
+  "repository": { "type": "git", "url": "git+https://github.com/Bellusfennec/deployed.git" },
+  "bugs": { "url": "https://github.com/Bellusfennec/deployed/issues" },
+  "keywords": [
+    "deploy",
+    "cd",
+    "ci-cd",
+    "git",
+    "monitoring",
+    "systemd",
+    "self-hosted",
+    "zero-dependency",
+    "nodejs"
+  ],
+  "engines": { "node": ">=22" },
+  "bin": { "deployed": "bin/deployed.mjs" },
+  "files": [
+    "bin/",
+    "src/",
+    "web/",
+    "deploy/",
+    "scripts/",
+    "examples/",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "start": "node bin/deployed.mjs serve",
+    "check": "node bin/deployed.mjs check",
+    "init": "node bin/deployed.mjs init",
+    "update": "node bin/deployed.mjs update",
+    "test": "node --test --test-concurrency=1 \"test/*.test.mjs\""
+  }
+}

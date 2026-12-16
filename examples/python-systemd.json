@@ -1,0 +1,32 @@
+{
+  "listen": { "host": "127.0.0.1", "port": 6767 },
+  "dataDir": "/var/lib/deployed",
+  "auth": { "passwordHash": "PASTE the output of: node /opt/deployed/bin/deployed.mjs hash-password" },
+  "projects": [
+    {
+      "id": "api-python",
+      "name": "Python API",
+      "repo": "git@github.com:org/python-api.git",
+      "branch": "main",
+      "strategy": "command",
+      "workdir": "/opt/python-api",
+      "autoRollback": "onHealthFail",
+      "primaryUnit": "python-api",
+      "units": [{ "id": "python-api", "unit": "python-api.service", "allowControl": true }],
+      "steps": [
+        { "name": "install", "run": ".venv/bin/pip install -r requirements.txt" },
+        { "name": "migrate", "run": ".venv/bin/alembic upgrade head" },
+        { "name": "restart", "run": "sudo systemctl restart python-api" }
+      ],
+      "release": {
+        "health": { "url": "http://127.0.0.1:8000/health", "status": 200, "timeoutSec": 60, "intervalSec": 2 }
+      },
+      "monitor": {
+        "chain": [
+          { "id": "unit", "label": "systemd", "type": "systemd", "unit": "python-api.service" },
+          { "id": "http", "label": "API /health", "type": "http", "url": "http://127.0.0.1:8000/health", "status": 200 }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,1528 @@
+import { renderCharts, whoLineEl } from './charts.js';
+import { fmtDateTime, fmtNowTime, fmtSec, getLang, getTimezone, setLang, setTimezone, t } from './i18n.js';
+import { icon } from './icons.js';
+import { renderMonitor } from './monitor.js';
+import {
+  commitDiffCard,
+  confirmButton,
+  h,
+  historyTable,
+  LogView,
+  pipelineView,
+  projectState,
+  releasesTable,
+  showToast,
+  stepName,
+} from './views.js';
+
+class AuthError extends Error {}
+class ApiError extends Error {}
+
+async function api(path, { method = 'GET', body } = {}) {
+  const response = await fetch(`api/${path}`, {
+    method,
+    credentials: 'same-origin',
+    headers: { 'X-Requested-With': 'deployed', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (response.status === 401 && path !== 'login') throw new AuthError();
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(new ApiError(data.error ?? response.statusText), { status: response.status });
+  return data;
+}
+
+const app = document.getElementById('app');
+const storeGet = (k) => {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+};
+const storeSet = (k, v) => {
+  try {
+    if (v == null) localStorage.removeItem(k);
+    else localStorage.setItem(k, v);
+  } catch {
+    /* ignore */
+  }
+};
+
+let meta = null;
+let view = null;
+let headerTimers = [];
+let customCssLoaded = false;
+let currentProjectId = null;
+let currentTab = 'deploy';
+let cmdBackdrop = null;
+let topProgress = null;
+
+function setLiveStatusVisual({ busy = false, level = 'ok' } = {}) {
+  const baseTitle = meta?.ui?.title || 'deployed';
+  const prefix = busy ? '⏳ ' : level === 'bad' ? '✕ ' : '';
+  document.title = `${prefix}${currentProjectId ? `${currentProjectId} · ` : ''}${baseTitle}`;
+
+  const color = busy ? '#d29922' : level === 'bad' ? '#f85149' : '#3fb950';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0d1117"/><circle cx="12" cy="12" r="6" fill="${color}"/></svg>`;
+  const link = document.querySelector('link[rel="icon"]');
+  if (link) link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+
+  if (busy) {
+    if (!topProgress) {
+      topProgress = h('div', { class: 'top-progress' });
+      document.body.append(topProgress);
+    }
+  } else if (topProgress) {
+    topProgress.remove();
+    topProgress = null;
+  }
+}
+
+function closeCommandPalette() {
+  if (!cmdBackdrop) return false;
+  cmdBackdrop.remove();
+  cmdBackdrop = null;
+  return true;
+}
+
+function openCommandPalette() {
+  if (cmdBackdrop) {
+    closeCommandPalette();
+    return;
+  }
+  const projects = meta?.projects ?? [];
+  const pid = currentProjectId || projects[0]?.id || 'default';
+  const actions = [
+    ...projects.map((p) => ({
+      cat: t('switchTo'),
+      label: p.name,
+      ico: 'box',
+      run: () => {
+        location.hash = currentTab === 'monitor' ? `#/p/${p.id}/monitor` : currentTab === 'units' ? `#/p/${p.id}/units` : `#/p/${p.id}`;
+      },
+    })),
+    { cat: t('goToTab'), label: t('tabDeploy'), ico: 'rocket', run: () => { location.hash = `#/p/${pid}`; } },
+    ...(meta?.monitorEnabled !== false
+      ? [{ cat: t('goToTab'), label: t('tabMonitor'), ico: 'activity', run: () => { location.hash = `#/p/${pid}/monitor`; } }]
+      : []),
+    { cat: t('goToTab'), label: t('tabUnits'), ico: 'terminal', run: () => { location.hash = `#/p/${pid}/units`; } },
+    ...(meta?.allowConfigEdit
+      ? [{ cat: t('goToTab'), label: t('tabSettings'), ico: 'sliders', run: () => { location.hash = '#/settings'; } }]
+      : []),
+    {
+      cat: t('actionRun'),
+      label: `${t('deployNow')} (${pid})`,
+      ico: 'play',
+      run: async () => {
+        await api(`projects/${pid}/deploy`, { method: 'POST' });
+        showToast(t('deployStarted'), 'ok');
+      },
+    },
+    ...(meta?.monitorEnabled !== false
+      ? [{
+          cat: t('actionRun'),
+          label: t('recheck').replace(/^↻\s*/u, ''),
+          ico: 'refresh',
+          run: async () => {
+            await api(`monitor/check?project=${encodeURIComponent(pid)}`, { method: 'POST' });
+            showToast('OK', 'ok');
+          },
+        }]
+      : []),
+    {
+      cat: t('actionRun'),
+      label: t('theme'),
+      ico: 'sun',
+      run: () => cycleTheme(),
+    },
+    {
+      cat: t('actionRun'),
+      label: `${t('language')}: ${getLang() === 'ru' ? 'EN' : 'RU'}`,
+      ico: 'sliders',
+      run: () => {
+        setLang(getLang() === 'ru' ? 'en' : 'ru');
+        route();
+      },
+    },
+  ];
+
+  let activeIdx = 0;
+  let filtered = actions;
+  const input = h('input', { type: 'text', placeholder: t('cmdPaletteHint') });
+  const listEl = h('div', { class: 'cmd-list' });
+
+  function renderList() {
+    if (!filtered.length) {
+      listEl.replaceChildren(h('div', { class: 'muted small', style: 'padding: 10px;' }, t('cmdEmpty')));
+      return;
+    }
+    if (activeIdx >= filtered.length) activeIdx = 0;
+    if (activeIdx < 0) activeIdx = filtered.length - 1;
+    listEl.replaceChildren(
+      ...filtered.map((a, i) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            class: `cmd-item${i === activeIdx ? ' active' : ''}`,
+            onclick: () => exec(a),
+          },
+          h('span', { class: 'cmd-item-left' }, icon(a.ico, 'ico-sm'), a.label),
+          h('span', { class: 'cmd-cat' }, a.cat),
+        ),
+      ),
+    );
+  }
+
+  async function exec(item) {
+    closeCommandPalette();
+    try {
+      await item.run();
+    } catch (err) {
+      showToast(err.message, 'bad');
+    }
+  }
+
+  input.addEventListener('input', () => {
+    const q = input.value.trim().toLowerCase();
+    filtered = q ? actions.filter((a) => `${a.cat} ${a.label}`.toLowerCase().includes(q)) : actions;
+    activeIdx = 0;
+    renderList();
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeCommandPalette();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      activeIdx += 1;
+      renderList();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      activeIdx -= 1;
+      renderList();
+    } else if (e.key === 'Enter' && filtered[activeIdx]) {
+      e.preventDefault();
+      exec(filtered[activeIdx]);
+    }
+  });
+
+  const box = h(
+    'div',
+    { class: 'cmd-box', onclick: (e) => e.stopPropagation() },
+    h('div', { class: 'cmd-head' }, icon('search', 'ico-sm'), input, h('span', { class: 'kbd' }, 'Esc')),
+    listEl,
+  );
+  cmdBackdrop = h('div', { class: 'cmd-backdrop', onclick: closeCommandPalette }, box);
+  document.body.append(cmdBackdrop);
+  renderList();
+  queueMicrotask(() => input.focus());
+}
+
+function clearHeaderTimers() {
+  for (const id of headerTimers) clearInterval(id);
+  headerTimers = [];
+}
+
+function applyUiConfig(ui = {}) {
+  if (ui.title) document.title = ui.title;
+  const savedTheme = storeGet('deployed.theme');
+  const effectiveTheme = savedTheme || (ui.theme && ui.theme !== 'auto' ? ui.theme : null);
+  if (effectiveTheme) document.documentElement.dataset.theme = effectiveTheme;
+  else delete document.documentElement.dataset.theme;
+
+  if (!storeGet('deployed.lang') && ui.lang) setLang(ui.lang);
+  if (!storeGet('deployed.tz') && ui.timezone) setTimezone(ui.timezone);
+
+  if (ui.customCssVars) {
+    for (const [k, v] of Object.entries(ui.customCssVars)) {
+      document.documentElement.style.setProperty(k, v);
+    }
+  }
+  if (ui.customCss && !customCssLoaded) {
+    customCssLoaded = true;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = 'custom.css';
+    document.head.append(link);
+  }
+}
+
+function cycleTheme() {
+  const order = [null, 'light', 'dark'];
+  const cur = document.documentElement.dataset.theme ?? null;
+  const next = order[(order.indexOf(cur) + 1) % 3];
+  if (next) document.documentElement.dataset.theme = next;
+  else delete document.documentElement.dataset.theme;
+  storeSet('deployed.theme', next);
+}
+
+function loginView() {
+  const error = h('div', { class: 'error', role: 'alert' });
+  const input = h('input', { type: 'password', id: 'pw', autocomplete: 'current-password', required: true, 'aria-label': t('password') });
+  const form = h(
+    'form',
+    { class: 'login' },
+    h('h1', null, meta?.ui?.title || 'deployed'),
+    h('p', { class: 'muted small' }, t('signInHint')),
+    h('div', { class: 'field' }, h('label', { for: 'pw' }, t('password')), input),
+    error,
+    h('button', { class: 'btn primary', type: 'submit' }, t('signIn')),
+  );
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    error.textContent = '';
+    try {
+      await api('login', { method: 'POST', body: { password: input.value } });
+      route();
+    } catch (err) {
+      error.textContent = err.status === 429 ? t('tooMany') : err.status === 401 ? t('wrongPassword') : err.message;
+      input.select();
+    }
+  });
+  queueMicrotask(() => input.focus());
+  return { el: form, destroy() {} };
+}
+
+function buildHeader({ projectId, activeTab, signedIn }) {
+  clearHeaderTimers();
+  const verEl = h('small', { class: 'ver-chip' });
+  const updateBtn = h('button', {
+    class: 'btn ghost',
+    type: 'button',
+    hidden: true,
+    onclick: async () => {
+      updateBtn.disabled = true;
+      updateBtn.replaceChildren(icon('refresh', 'ico-sm spin'), t('updating'));
+      try {
+        await api('self-update', { method: 'POST' });
+        showToast(t('updating'), 'info');
+        setTimeout(() => location.reload(), 2000);
+      } catch (err) {
+        showToast(err.message, 'bad');
+        updateBtn.replaceChildren(icon('refresh', 'ico-sm'), t('updateBtn'));
+        updateBtn.disabled = false;
+      }
+    },
+  }, icon('refresh', 'ico-sm'), t('updateBtn'));
+
+  const projects = meta?.projects ?? [];
+  const projBox = h('span', { class: 'proj-pills' });
+
+  function renderProjectsSwitcher(statuses = []) {
+    const map = Object.fromEntries(statuses.map((s) => [s.id, s]));
+    if (projects.length <= 1) {
+      projBox.replaceChildren();
+      return;
+    }
+    if (projects.length <= 4) {
+      projBox.replaceChildren(
+        ...projects.map((p) => {
+          const st = map[p.id] ? projectState(map[p.id]) : 'idle';
+          const cls =
+            st === 'success' ? 'ok' : st === 'failed' ? 'bad' : st === 'running' || st === 'queued' ? 'warn pulse' : 'muted';
+          const href =
+            activeTab === 'monitor' ? `#/p/${p.id}/monitor` : activeTab === 'units' ? `#/p/${p.id}/units` : `#/p/${p.id}`;
+          return h(
+            'a',
+            { href, class: `proj-pill${p.id === projectId ? ' active' : ''}`, title: `${p.name}: ${t(st)}` },
+            h('i', { class: `dot ${cls}` }),
+            p.name,
+          );
+        }),
+      );
+    } else {
+      const sel = h(
+        'select',
+        {
+          class: 'proj-select',
+          onchange: (e) => {
+            const pid = e.target.value;
+            if (activeTab === 'monitor') location.hash = `#/p/${pid}/monitor`;
+            else if (activeTab === 'units') location.hash = `#/p/${pid}/units`;
+            else location.hash = `#/p/${pid}`;
+          },
+        },
+        ...projects.map((p) => h('option', { value: p.id, selected: p.id === projectId }, p.name)),
+      );
+      projBox.replaceChildren(sel);
+    }
+  }
+  renderProjectsSwitcher();
+
+  const monTab = h('a', { href: `#/p/${projectId}/monitor`, class: activeTab === 'monitor' ? 'active' : '' }, h('i', { class: 'dot' }), icon('activity', 'ico-sm'), t('tabMonitor'));
+  const tabs = h(
+    'span',
+    { class: 'tabs' },
+    h('a', { href: `#/p/${projectId}`, class: activeTab === 'deploy' ? 'active' : '' }, icon('rocket', 'ico-sm'), t('tabDeploy')),
+    meta?.monitorEnabled !== false ? monTab : null,
+    h('a', { href: `#/p/${projectId}/units`, class: activeTab === 'units' ? 'active' : '' }, icon('terminal', 'ico-sm'), t('tabUnits')),
+    meta?.allowConfigEdit ? h('a', { href: '#/settings', class: activeTab === 'settings' ? 'active' : '' }, icon('sliders', 'ico-sm'), t('tabSettings')) : null,
+  );
+
+  const svcChipEl = h('a', { class: 'svc-chip', href: `#/p/${projectId}/units` });
+  const tsEl = h('small', { class: 'ts-chip' });
+
+  const langSel = h(
+    'select',
+    {
+      'aria-label': t('language'),
+      onchange: (e) => {
+        setLang(e.target.value);
+        route();
+      },
+    },
+    h('option', { value: 'ru', selected: getLang() === 'ru' }, 'RU'),
+    h('option', { value: 'en', selected: getLang() === 'en' }, 'EN'),
+  );
+
+  const themeBtn = h(
+    'button',
+    {
+      class: 'btn ghost',
+      type: 'button',
+      title: t('theme'),
+      onclick: () => {
+        cycleTheme();
+        const isLight = document.documentElement.dataset.theme === 'light';
+        themeBtn.replaceChildren(icon(isLight ? 'sun' : 'moon', 'ico-sm'), t('theme'));
+      },
+    },
+    icon(document.documentElement.dataset.theme === 'light' ? 'sun' : 'moon', 'ico-sm'),
+    t('theme'),
+  );
+
+  const isMac = /Mac|iPhone|iPad/iu.test(navigator.platform || navigator.userAgent);
+  const cmdLabel = isMac ? '⌘K' : 'Ctrl+K';
+  const cmdBtn = h(
+    'button',
+    { class: 'btn ghost', type: 'button', title: cmdLabel, onclick: openCommandPalette },
+    icon('search', 'ico-sm'),
+    h('span', { class: 'kbd' }, cmdLabel),
+  );
+
+  const header = h(
+    'header',
+    { class: 'top' },
+    h('a', { class: 'brand', href: `#/p/${projectId}` }, icon('brand', 'ico-brand'), meta?.ui?.title || 'deployed'),
+    verEl,
+    updateBtn,
+    projBox,
+    tabs,
+    svcChipEl,
+    h(
+      'div',
+      { class: 'hdr-right' },
+      cmdBtn,
+      tsEl,
+      langSel,
+      themeBtn,
+      signedIn && meta?.authEnabled
+        ? h(
+            'button',
+            {
+              class: 'btn ghost',
+              type: 'button',
+              onclick: async () => {
+                await api('logout', { method: 'POST' }).catch(() => {});
+                route();
+              },
+            },
+            icon('logout', 'ico-sm'),
+            t('signOut'),
+          )
+        : null,
+    ),
+  );
+
+  async function refreshVersion() {
+    try {
+      const m = await api('meta');
+      meta = m;
+      const v = m.version;
+      if (!v) return;
+      const d = v.disk || {};
+      const r = v.running || {};
+      verEl.replaceChildren(document.createTextNode(`v${d.version || r.version}`));
+      if (v.stale) verEl.append(' · ', h('span', { class: 'bad' }, t('notRestarted')));
+      verEl.title = `disk: v${d.version} ${d.hash}\nrunning: v${r.version} ${r.hash} (pid ${r.pid}, ${fmtDateTime(r.started)})`;
+      updateBtn.hidden = !m.allowWebUpdate;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function refreshProjects() {
+    if (projects.length <= 1) return;
+    try {
+      renderProjectsSwitcher(await api('projects'));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function refreshMonChip() {
+    if (meta?.monitorEnabled === false) return;
+    try {
+      const s = await api(`monitor/summary?project=${encodeURIComponent(projectId)}`);
+      const cls = s.level === 'ok' ? 'ok' : s.level === 'warn' ? 'warn' : s.level === 'bad' ? 'bad pulse' : 'muted';
+      monTab.replaceChildren(h('i', { class: `dot ${cls}` }), icon('activity', 'ico-sm'), s.text || t('tabMonitor'));
+      monTab.title = s.title || '';
+      setLiveStatusVisual({ busy: false, level: s.level });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function refreshSvcChip() {
+    const proj = (meta?.projects ?? []).find((p) => p.id === projectId);
+    if (!proj?.primaryUnit) {
+      svcChipEl.hidden = true;
+      return;
+    }
+    svcChipEl.hidden = false;
+    svcChipEl.href = `#/p/${projectId}/units/${encodeURIComponent(proj.primaryUnit.replace(/\.service$/u, ''))}`;
+    try {
+      const s = await api(`units/${encodeURIComponent(proj.primaryUnit)}/status?project=${encodeURIComponent(projectId)}`);
+      if (s.error === 'systemctl unavailable') {
+        svcChipEl.hidden = true;
+        return;
+      }
+      if (s.error) {
+        svcChipEl.replaceChildren(h('i', { class: 'dot muted' }), `${proj.primaryUnit}: ?`);
+        svcChipEl.title = s.error;
+        return;
+      }
+      const loop = s.sub === 'auto-restart' || s.active === 'failed';
+      const up = s.active === 'active' && s.sub === 'running';
+      const cls = loop ? 'bad pulse' : up ? 'ok' : 'muted';
+      const text = loop
+        ? (s.active === 'failed' ? 'failed' : 'crash loop') + (s.restarts ? ` · ${s.restarts}x` : '')
+        : up
+          ? 'running' + (s.uptime != null ? ` · ${fmtSec(s.uptime)}` : '')
+          : s.active === 'activating'
+            ? 'starting'
+            : s.active === 'inactive'
+              ? 'stopped'
+              : s.active || '?';
+      svcChipEl.replaceChildren(h('i', { class: `dot ${cls}` }), h('span', { class: cls.split(' ')[0] }, `${proj.primaryUnit}: ${text}`));
+      svcChipEl.title = `${s.active} / ${s.sub}` + (s.restarts != null ? ` · NRestarts=${s.restarts}` : '');
+    } catch {
+      /* ignore */
+    }
+  }
+
+  refreshVersion();
+  refreshProjects();
+  refreshMonChip();
+  refreshSvcChip();
+  headerTimers.push(
+    setInterval(refreshVersion, 15000),
+    setInterval(refreshProjects, 5000),
+    setInterval(refreshMonChip, 15000),
+    setInterval(refreshSvcChip, 5000),
+  );
+
+  return {
+    header,
+    setTs(ok) {
+      tsEl.className = `ts-chip${ok ? '' : ' bad'}`;
+      tsEl.textContent = ok ? `${t('updatedAt')} ${fmtNowTime()}` : t('noConnection');
+    },
+  };
+}
+
+function deployView(projectId, routeRunId, hdr) {
+  const errBanner = h('div', { class: 'toast-error', hidden: true });
+  const navLinks = h('div', { class: 'nav-links' });
+  const navActions = h('div', { class: 'nav-actions' });
+  const subnav = h('nav', { class: 'subnav' }, navLinks, navActions);
+  const pipeSlot = h('div');
+  const drawer = h('div', { class: 'drawer', hidden: true });
+
+  const chartsEl = h('div', { id: 'charts' });
+  const chartsDetails = h(
+    'details',
+    { id: 'cd' },
+    h('summary', null, t('charts')),
+    h('div', { id: 'panel' }, chartsEl),
+  );
+  chartsDetails.open = storeGet('deployed.charts') !== '0';
+  chartsDetails.addEventListener('toggle', () => storeSet('deployed.charts', chartsDetails.open ? '1' : '0'));
+
+  const logView = new LogView({
+    logRules: meta?.ui?.logRules,
+    foldLines: meta?.ui?.foldLines,
+    foldShow: meta?.ui?.foldShow,
+  });
+
+  const grid = h('div', { class: 'deploy-grid' }, logView.el, chartsDetails);
+  const root = h('main', null, errBanner, subnav, pipeSlot, drawer, grid);
+
+  let latest = null;
+  let latestTimings = [];
+  let shownRunId = null;
+  let shownRun = null;
+  let activeStepIdx = null;
+  let stream = null;
+  let drawerMode = null;
+  let stepTick = null;
+  let pollTimer = null;
+  let destroyed = false;
+
+  async function act(path, body, toastMsg) {
+    errBanner.hidden = true;
+    try {
+      await api(path, { method: 'POST', body });
+      if (toastMsg) showToast(toastMsg, 'ok');
+      await loadProject();
+    } catch (err) {
+      if (err instanceof AuthError) return route();
+      showToast(err.message, 'bad');
+      errBanner.textContent = err.message;
+      errBanner.hidden = false;
+    }
+  }
+
+  function closeStream() {
+    stream?.close();
+    stream = null;
+  }
+
+  function closeDrawer() {
+    if (drawer.hidden) return false;
+    drawer.hidden = true;
+    drawerMode = null;
+    activeStepIdx = null;
+    if (shownRun) drawPipeline(shownRun);
+    return true;
+  }
+
+  async function toggleDrawer(mode, loader) {
+    if (drawerMode === mode && !drawer.hidden) {
+      closeDrawer();
+      return;
+    }
+    drawerMode = mode;
+    drawer.hidden = false;
+    drawer.replaceChildren(h('div', { class: 'muted small' }, 'loading…'));
+    try {
+      await loader();
+      drawer.prepend(h('button', { type: 'button', class: 'btn ghost drawer-close', title: 'Esc', onclick: closeDrawer }, icon('x', 'ico-sm')));
+    } catch (err) {
+      drawer.replaceChildren(
+        h('button', { type: 'button', class: 'btn ghost drawer-close', title: 'Esc', onclick: closeDrawer }, icon('x', 'ico-sm')),
+        h('div', { class: 'error' }, err.message),
+      );
+    }
+  }
+
+  function drawPipeline(run) {
+    pipeSlot.replaceChildren(
+      pipelineView(run, {
+        activeStep: activeStepIdx,
+        onSelectStep: (idx, s) => {
+          toggleDrawer(`step-${idx}`, async () => {
+            activeStepIdx = idx;
+            drawPipeline(run);
+            const res = await api(`projects/${projectId}/runs/${run.id}/steps/${idx}/log`);
+            drawer.replaceChildren(h('div', { class: 'small muted' }, stepName(s)), h('pre', { class: 'log' }, res.text || t('noLog')));
+          });
+        },
+      }),
+    );
+  }
+
+  async function attachRun(runId) {
+    if (!runId || runId === shownRunId) return;
+    shownRunId = runId;
+    activeStepIdx = null;
+    closeStream();
+    logView.clear();
+
+    try {
+      const run = await api(`projects/${projectId}/runs/${runId}`);
+      shownRun = run;
+      logView.setSteps(run.steps);
+      drawPipeline(run);
+      const finished = ['success', 'failed', 'cancelled'].includes(run.status);
+      if (finished) {
+        const { text } = await api(`projects/${projectId}/runs/${runId}/log`);
+        logView.setText(text);
+        logView.setLive('');
+      } else {
+        stream = new EventSource(`api/projects/${projectId}/runs/${runId}/stream`);
+        stream.addEventListener('open', () => logView.setLive(t('live')));
+        stream.addEventListener('error', () => !destroyed && logView.setLive(t('reconnecting')));
+        stream.addEventListener('log', (e) => logView.append(JSON.parse(e.data).text));
+        stream.addEventListener('run', (e) => {
+          const r = JSON.parse(e.data);
+          shownRun = r;
+          logView.setSteps(r.steps);
+          drawPipeline(r);
+          if (['success', 'failed', 'cancelled'].includes(r.status)) {
+            closeStream();
+            logView.setLive('');
+            loadProject();
+            loadCharts();
+          }
+        });
+        stream.addEventListener('end', () => {
+          closeStream();
+          logView.setLive('');
+        });
+      }
+    } catch (err) {
+      if (err instanceof AuthError) route();
+    }
+  }
+
+  function renderSubnavLinks(p, logsList) {
+    const L = latestTimings[latestTimings.length - 1];
+    const items = [];
+    if (L) {
+      const st = L.ok ? 'ok' : 'bad';
+      const statusSpan = h(
+        'span',
+        { class: 'hdr-status' },
+        h('i', { class: `dot ${st}` }),
+        h('span', { class: st }, L.ok ? 'ok' : `failed: ${(L.failed || []).join(', ')}`),
+        ` ${fmtSec(L.dur?.total)} · ${L.commit || '—'} · ${L.ts ? L.ts.slice(5, 16).replace('T', ' ') : ''}`,
+      );
+      const who = whoLineEl(L, {
+        onClick: () => toggleDrawer('diff', async () => drawer.replaceChildren(commitDiffCard(L))),
+      });
+      if (who) statusSpan.append(' · ', icon('gitCommit', 'ico-sm'), ' ', who);
+      items.push(statusSpan);
+    } else {
+      items.push(h('span', { class: 'muted small' }, t('noDeploysYet')));
+    }
+    for (const l of logsList) {
+      const stepVal = l.step && L?.steps ? L.steps[l.step] : undefined;
+      const stepDotCls = stepVal === true ? 'ok' : stepVal === false ? 'bad' : 'muted';
+      items.push(
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn ghost',
+            onclick: () =>
+              toggleDrawer(`log-${l.id}`, async () => {
+                const res = await api(`logs/${encodeURIComponent(l.id)}?project=${encodeURIComponent(projectId)}`);
+                drawer.replaceChildren(h('div', { class: 'small muted' }, l.label), h('pre', { class: 'log' }, res.text || t('noLog')));
+              }),
+          },
+          l.step ? h('i', { class: `dot ${stepDotCls}` }) : icon('fileText', 'ico-sm'),
+          `${l.label}.log`,
+        ),
+      );
+    }
+    for (const ul of meta?.ui?.links ?? []) {
+      items.push(h('a', { class: 'k-ico', href: ul.url, target: '_blank', rel: 'noopener noreferrer' }, icon('externalLink', 'ico-sm'), ul.label));
+    }
+    navLinks.replaceChildren(...items);
+  }
+
+  async function loadCharts() {
+    try {
+      latestTimings = await api(`projects/${projectId}/timings`);
+      renderCharts(chartsEl, latestTimings, {
+        onSelectRun: (runId, sha) => {
+          routeRunId = runId;
+          attachRun(runId);
+          showToast(t('runSelected', sha), 'info');
+        },
+      });
+      if (latest) renderSubnavLinks(latest, []);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function loadProject() {
+    if (destroyed) return;
+    try {
+      const [p, logsList] = await Promise.all([
+        api(`projects/${projectId}`),
+        api(`logs?project=${encodeURIComponent(projectId)}`).catch(() => []),
+      ]);
+      latest = p;
+      hdr.setTs(true);
+      const busy = p.busy !== 'idle';
+      const targetRunId = routeRunId ?? p.activeRun ?? p.runs[0]?.id ?? null;
+      await attachRun(targetRunId);
+      renderSubnavLinks(p, logsList);
+
+      const deployBtn = h(
+        'button',
+        {
+          class: 'btn primary',
+          type: 'button',
+          disabled: busy,
+          onclick: () => {
+            routeRunId = null;
+            act(`projects/${projectId}/deploy`, undefined, t('deployStarted'));
+          },
+        },
+        icon('play', 'ico-sm'),
+        t('deployNow'),
+      );
+      const cancelBtn = busy
+        ? h('button', { class: 'btn danger', type: 'button', onclick: () => act(`projects/${projectId}/cancel`, undefined, t('deployCancelled')) }, icon('square', 'ico-sm'), t('cancel'))
+        : null;
+      const cmdRollback =
+        !busy && p.strategy === 'command' && p.canRollback
+          ? confirmButton({
+              label: t('rollBack'),
+              question: t('confirmRollback'),
+              yes: t('confirmYes'),
+              no: t('confirmNo'),
+              key: 'rb-cmd',
+              onConfirm: () => act(`projects/${projectId}/rollback`, {}, t('rollbackStarted')),
+            })
+          : null;
+      const histBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn',
+          onclick: () =>
+            toggleDrawer('history', async () => {
+              drawer.replaceChildren(
+                historyTable(latest.runs, {
+                  project: projectId,
+                  selected: shownRunId,
+                  onSelect: (rid) => {
+                    routeRunId = rid;
+                    closeDrawer();
+                    attachRun(rid);
+                  },
+                }),
+              );
+            }),
+        },
+        icon('history', 'ico-sm'),
+        `${t('showHistory')} (${p.runs.length})`,
+      );
+      const relBtn =
+        p.strategy === 'releases'
+          ? h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn',
+                onclick: () =>
+                  toggleDrawer('releases', async () => {
+                    drawer.replaceChildren(
+                      latest.releases.length
+                        ? releasesTable(latest.releases, {
+                            busy: latest.busy !== 'idle',
+                            onRollback: (r) => act(`projects/${projectId}/rollback`, { release: r.releaseId }, t('rollbackStarted')),
+                          })
+                        : h('p', { class: 'muted small' }, t('noReleases')),
+                    );
+                  }),
+              },
+              icon('layers', 'ico-sm'),
+              `${t('showReleases')} (${p.releases.length})`,
+            )
+          : null;
+      const daemonBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn',
+          onclick: () =>
+            toggleDrawer('daemon', async () => {
+              const res = await api('daemon/log');
+              drawer.replaceChildren(h('pre', { class: 'log' }, (res.lines || []).join('\n') || t('noLog')));
+            }),
+        },
+        icon('scroll', 'ico-sm'),
+        t('daemonLog'),
+      );
+
+      navActions.replaceChildren(...[deployBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn].filter(Boolean));
+    } catch (err) {
+      if (err instanceof AuthError) return route();
+      hdr.setTs(false);
+    }
+    if (!destroyed) pollTimer = setTimeout(loadProject, latest?.busy === 'idle' ? 5000 : 2000);
+  }
+
+  loadProject();
+  loadCharts();
+  const chartsTimer = setInterval(loadCharts, 15000);
+  stepTick = setInterval(() => {
+    if (latest?.busy !== 'idle' && shownRun) drawPipeline(shownRun);
+  }, 1000);
+
+  return {
+    el: root,
+    onKey(e) {
+      if (e.key === '/') {
+        e.preventDefault();
+        logView.focusFilter();
+      } else if (e.key === 'Escape') {
+        if (!closeDrawer()) logView.clearFilter();
+      }
+    },
+    destroy() {
+      destroyed = true;
+      clearTimeout(pollTimer);
+      clearInterval(chartsTimer);
+      clearInterval(stepTick);
+      closeStream();
+      logView.destroy();
+    },
+  };
+}
+
+function monitorView(projectId, hdr) {
+  let range = storeGet('deployed.monRange') || '24h';
+  if (!['1h', '6h', '24h', '7d'].includes(range)) range = '24h';
+  let stripMode = storeGet('deployed.monStripMode') || 'uptime';
+  if (!['uptime', 'latency'].includes(stripMode)) stripMode = 'uptime';
+  let vitalMode = storeGet('deployed.monVitalMode') || 'bars';
+  if (!['bars', 'line'].includes(vitalMode)) vitalMode = 'bars';
+  let lastData = null;
+
+  const rngBox = h('div', { class: 'rng' });
+  const stripBox = h('div', { class: 'rng' });
+  const vitalBox = h('div', { class: 'rng' });
+  const recheckBtn = h('button', { type: 'button', class: 'btn' }, icon('refresh', 'ico-sm'), t('recheck').replace(/^↻\s*/u, ''));
+  const ctrl = h('div', { class: 'mon-ctrl' }, rngBox, stripBox, vitalBox, recheckBtn);
+  const body = h('div', { class: 'mon' }, h('div', { class: 'muted' }, 'loading…'));
+  const root = h('main', null, ctrl, body);
+
+  function redraw() {
+    if (lastData) renderMonitor(body, lastData, { stripMode, vitalMode });
+  }
+
+  function drawRangeButtons() {
+    rngBox.replaceChildren(
+      ...['1h', '6h', '24h', '7d'].map((r) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            class: r === range ? 'active' : '',
+            onclick: () => {
+              range = r;
+              storeSet('deployed.monRange', r);
+              drawRangeButtons();
+              loadMon();
+            },
+          },
+          r,
+        ),
+      ),
+    );
+    stripBox.replaceChildren(
+      ...[['uptime', t('viewUptime'), 'activity'], ['latency', t('viewLatency'), 'clock']].map(([k, label, ico]) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            class: k === stripMode ? 'active' : '',
+            onclick: () => {
+              stripMode = k;
+              storeSet('deployed.monStripMode', k);
+              drawRangeButtons();
+              redraw();
+            },
+          },
+          icon(ico, 'ico-sm'),
+          label,
+        ),
+      ),
+    );
+    vitalBox.replaceChildren(
+      ...[['bars', t('viewBars'), 'barChart'], ['line', t('viewLine'), 'trendingUp']].map(([k, label, ico]) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            class: k === vitalMode ? 'active' : '',
+            onclick: () => {
+              vitalMode = k;
+              storeSet('deployed.monVitalMode', k);
+              drawRangeButtons();
+              redraw();
+            },
+          },
+          icon(ico, 'ico-sm'),
+          label,
+        ),
+      ),
+    );
+  }
+
+  async function loadMon() {
+    try {
+      lastData = await api(`monitor/data?project=${encodeURIComponent(projectId)}&range=${encodeURIComponent(range)}`);
+      redraw();
+      hdr.setTs(true);
+    } catch (err) {
+      if (err instanceof AuthError) return route();
+      hdr.setTs(false);
+    }
+  }
+
+  recheckBtn.onclick = async () => {
+    recheckBtn.disabled = true;
+    recheckBtn.replaceChildren(icon('refresh', 'ico-sm spin'), t('recheck').replace(/^↻\s*/u, ''));
+    try {
+      lastData = await api(`monitor/check?project=${encodeURIComponent(projectId)}&range=${encodeURIComponent(range)}`, { method: 'POST' });
+      redraw();
+      hdr.setTs(true);
+    } finally {
+      recheckBtn.disabled = false;
+      recheckBtn.replaceChildren(icon('refresh', 'ico-sm'), t('recheck').replace(/^↻\s*/u, ''));
+    }
+  };
+
+  drawRangeButtons();
+  loadMon();
+  const timer = setInterval(loadMon, 15000);
+  return { el: root, destroy: () => clearInterval(timer) };
+}
+
+function unitsView(projectId, hdr, initialTarget = null) {
+  const switcherSlot = h('span', { class: 'unit-pills' });
+  const openTabLink = h(
+    'a',
+    { class: 'btn ghost', target: '_blank', rel: 'noopener noreferrer', title: t('openInNewTab'), hidden: true },
+    icon('externalLink', 'ico-sm'),
+  );
+  const statusEl = h('span', { class: 'svc-chip' });
+  const controlsEl = h('span', { class: 'nav-actions' });
+  const msgEl = h('div', { class: 'toast-error', hidden: true });
+  const bar = h('div', { class: 'subnav' }, switcherSlot, openTabLink, statusEl, controlsEl);
+  const logView = new LogView({
+    logRules: meta?.ui?.logRules,
+    foldLines: meta?.ui?.foldLines,
+    foldShow: meta?.ui?.foldShow,
+  });
+  const root = h('main', null, msgEl, bar, logView.el);
+
+  let items = [];
+  let selected = null;
+  let timer = null;
+  const pillButtons = [];
+  const unitDots = new Map();
+
+  function statusDotCls(st) {
+    if (!st || st.error) return 'muted';
+    if (st.sub === 'auto-restart' || st.active === 'failed') return 'bad pulse';
+    return st.active === 'active' ? 'ok' : 'muted';
+  }
+
+  async function refreshContent() {
+    if (!selected) return;
+    try {
+      if (selected.kind === 'unit') {
+        const [st, j] = await Promise.all([
+          api(`units/${encodeURIComponent(selected.id)}/status?project=${encodeURIComponent(projectId)}`),
+          api(`units/${encodeURIComponent(selected.id)}/journal?project=${encodeURIComponent(projectId)}`),
+        ]);
+        const cls = statusDotCls(st);
+        const dot = unitDots.get(selected.id);
+        if (dot) dot.className = `dot ${cls}`;
+        statusEl.replaceChildren(h('i', { class: `dot ${cls}` }), st.error ? st.error : `${st.active}/${st.sub}${st.uptime != null ? ` · ${fmtSec(st.uptime)}` : ''}`);
+        logView.setText(j.text || '');
+      } else {
+        statusEl.textContent = selected.label;
+        const res = await api(`logs/${encodeURIComponent(selected.id)}?project=${encodeURIComponent(projectId)}`);
+        logView.setText(res.text || '');
+      }
+      hdr.setTs(true);
+    } catch (err) {
+      if (err instanceof AuthError) return route();
+      hdr.setTs(false);
+    }
+  }
+
+  function renderControls() {
+    controlsEl.replaceChildren();
+    if (!selected || selected.kind !== 'unit' || !selected.allowControl) return;
+    for (const action of ['start', 'stop', 'restart']) {
+      controlsEl.append(
+        confirmButton({
+          label: t(`unit${action[0].toUpperCase()}${action.slice(1)}`),
+          question: t('confirmAction'),
+          yes: action,
+          no: '×',
+          danger: action === 'stop',
+          key: `unit-${action}`,
+          onConfirm: async () => {
+            msgEl.hidden = true;
+            try {
+              await api(`units/${encodeURIComponent(selected.id)}/control?project=${encodeURIComponent(projectId)}`, {
+                method: 'POST',
+                body: { action },
+              });
+              showToast(`${selected.label}: ${action}`, 'ok');
+              await refreshContent();
+            } catch (err) {
+              showToast(err.message, 'bad');
+              msgEl.textContent = err.message;
+              msgEl.hidden = false;
+            }
+          },
+        }),
+      );
+    }
+  }
+
+  (async () => {
+    try {
+      const [units, logs] = await Promise.all([
+        api(`units?project=${encodeURIComponent(projectId)}`),
+        api(`logs?project=${encodeURIComponent(projectId)}`),
+      ]);
+      items = [
+        ...units.map((u) => ({ ...u, kind: 'unit' })),
+        ...logs.map((l) => ({ ...l, kind: 'log', label: `${l.label}.log` })),
+      ];
+      if (items.length === 0) {
+        logView.setText('No systemd units or log files configured for this project.');
+        return;
+      }
+      const matchIdx = initialTarget
+        ? items.findIndex((it) => it.kind === initialTarget.kind && (it.id === initialTarget.id || it.unit === initialTarget.id))
+        : -1;
+      const startIdx = matchIdx >= 0 ? matchIdx : 0;
+
+      const selectItem = (idx, fetchNow = true) => {
+        selected = items[idx];
+        pillButtons.forEach((b, i) => b.classList.toggle('active', i === idx));
+        const hashUrl = `#/p/${projectId}/${selected.kind === 'log' ? 'logs' : 'units'}/${encodeURIComponent(selected.id)}`;
+        openTabLink.href = hashUrl;
+        openTabLink.hidden = false;
+        if (location.hash !== hashUrl) history.replaceState(null, '', hashUrl);
+        renderControls();
+        if (fetchNow) refreshContent();
+      };
+
+      if (items.length <= 8) {
+        switcherSlot.replaceChildren(
+          ...items.map((it, idx) => {
+            let lead;
+            if (it.kind === 'unit') {
+              lead = h('i', { class: 'dot muted' });
+              unitDots.set(it.id, lead);
+            } else {
+              lead = icon('fileText', 'ico-sm');
+            }
+            const btn = h('button', { type: 'button', class: 'unit-pill', onclick: () => selectItem(idx) }, lead, it.label);
+            pillButtons.push(btn);
+            return btn;
+          }),
+        );
+        // Light up status dots for all configured units on load
+        Promise.all(
+          items
+            .filter((it) => it.kind === 'unit')
+            .map((it) =>
+              api(`units/${encodeURIComponent(it.id)}/status?project=${encodeURIComponent(projectId)}`)
+                .then((st) => {
+                  const dot = unitDots.get(it.id);
+                  if (dot) dot.className = `dot ${statusDotCls(st)}`;
+                })
+                .catch(() => {}),
+            ),
+        );
+      } else {
+        const select = h(
+          'select',
+          { onchange: () => selectItem(Number(select.value)) },
+          ...items.map((it, idx) => h('option', { value: String(idx), selected: idx === startIdx }, it.label)),
+        );
+        switcherSlot.replaceChildren(select);
+      }
+
+      selectItem(startIdx, false);
+      await refreshContent();
+      timer = setInterval(refreshContent, 3000);
+    } catch (err) {
+      if (err instanceof AuthError) route();
+    }
+  })();
+
+  return {
+    el: root,
+    onKey(e) {
+      if (e.key === '/') {
+        e.preventDefault();
+        logView.focusFilter();
+      } else if (e.key === 'Escape') {
+        logView.clearFilter();
+      }
+    },
+    destroy() {
+      clearInterval(timer);
+      logView.destroy();
+    },
+  };
+}
+
+function settingsView(hdr) {
+  let mode = 'form'; // 'form' | 'json'
+  let rawCfg = null;
+  let savedAuthObj = null;
+
+  const errEl = h('div', { class: 'toast-error', hidden: true });
+  const formTabBtn = h('button', { type: 'button', class: 'active', onclick: () => switchMode('form') }, icon('layout', 'ico-sm'), t('tabForm'));
+  const jsonTabBtn = h('button', { type: 'button', onclick: () => switchMode('json') }, icon('code', 'ico-sm'), t('tabJson'));
+  const segTabs = h('div', { class: 'seg-tabs' }, formTabBtn, jsonTabBtn);
+
+  const fmtBtn = h('button', {
+    type: 'button',
+    class: 'btn',
+    hidden: true,
+    onclick: () => {
+      errEl.hidden = true;
+      try {
+        editor.value = JSON.stringify(JSON.parse(editor.value), null, 2);
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+      }
+    },
+  }, t('formatJson'));
+
+  const saveBtn = h('button', { type: 'button', class: 'btn primary', onclick: saveAll }, icon('save', 'ico-sm'), t('saveReload'));
+
+  const editor = h('textarea', { class: 'config-editor', spellcheck: 'false', hidden: true });
+  const formBody = h('div', { class: 'settings-box' });
+
+  const tzInput = h('input', { type: 'text', value: getTimezone(), placeholder: 'local / Europe/Moscow / UTC' });
+  const tzBtn = h('button', {
+    type: 'button',
+    class: 'btn',
+    onclick: () => {
+      setTimezone(tzInput.value.trim() || 'local');
+      showToast(t('savedReloaded'), 'ok');
+    },
+  }, 'OK');
+  const prefs = h(
+    'div',
+    { class: 'prefs-row' },
+    h('strong', null, t('uiPrefs')),
+    h('label', null, `${t('timezone')}: `, tzInput),
+    tzBtn,
+    h('span', { class: 'kbd-hint' }, t('shortcutsHint')),
+  );
+
+  function renderForm() {
+    if (!rawCfg) return;
+    const ui = (rawCfg.ui = rawCfg.ui || {});
+    const vars = (ui.customCssVars = ui.customCssVars || {});
+    const mon = (rawCfg.monitor = rawCfg.monitor || {});
+    const selfUp = (rawCfg.selfUpdate = rawCfg.selfUpdate || {});
+    if (rawCfg.auth && typeof rawCfg.auth === 'object') savedAuthObj = rawCfg.auth;
+
+    const titleIn = h('input', { type: 'text', value: ui.title || 'deployed', oninput: (e) => { ui.title = e.target.value; } });
+    const themeSel = h(
+      'select',
+      { onchange: (e) => { ui.theme = e.target.value; } },
+      ...['dark', 'light', 'auto'].map((v) => h('option', { value: v, selected: (ui.theme || 'dark') === v }, v)),
+    );
+    const accColor = h('input', {
+      type: 'color',
+      value: vars['--acc'] || '#58a6ff',
+      oninput: (e) => {
+        vars['--acc'] = e.target.value;
+        document.documentElement.style.setProperty('--acc', e.target.value);
+      },
+    });
+    const tzCfg = h('input', { type: 'text', value: ui.timezone || 'local', oninput: (e) => { ui.timezone = e.target.value || 'local'; } });
+
+    const authEnabled = rawCfg.auth !== false && rawCfg.auth?.enabled !== false;
+    const authSel = h(
+      'select',
+      {
+        onchange: (e) => {
+          if (e.target.value === 'off') rawCfg.auth = false;
+          else rawCfg.auth = savedAuthObj || { passwordHash: 'PASTE_SCRYPT_HASH' };
+        },
+      },
+      h('option', { value: 'on', selected: authEnabled }, t('authEnabledOpt')),
+      h('option', { value: 'off', selected: !authEnabled }, t('authDisabledOpt')),
+    );
+
+    const monEn = h('input', { type: 'checkbox', checked: mon.enabled !== false, onchange: (e) => { mon.enabled = e.target.checked; } });
+    const monInt = h('input', { type: 'number', min: '5', value: String(mon.intervalSec ?? 30), oninput: (e) => { mon.intervalSec = Number(e.target.value) || 30; } });
+    const autoRel = h('input', { type: 'checkbox', checked: selfUp.autoReloadCode !== false, onchange: (e) => { selfUp.autoReloadCode = e.target.checked; } });
+    const webUp = h('input', { type: 'checkbox', checked: selfUp.allowWebUpdate !== false, onchange: (e) => { selfUp.allowWebUpdate = e.target.checked; } });
+
+    const generalCard = h(
+      'section',
+      { class: 'form-card' },
+      h('h3', null, h('span', { class: 'k-ico' }, icon('palette', 'ico-sm'), 'UI & General')),
+      h(
+        'div',
+        { class: 'form-grid' },
+        h('div', { class: 'form-row' }, h('label', null, t('uiTitleLabel')), titleIn),
+        h('div', { class: 'form-row' }, h('label', null, t('uiThemeDefault')), themeSel),
+        h('div', { class: 'form-row' }, h('label', null, t('accentColor')), h('div', { class: 'color-pick' }, accColor, h('span', { class: 'muted small' }, vars['--acc'] || '#58a6ff'))),
+        h('div', { class: 'form-row' }, h('label', null, t('timezone')), tzCfg),
+        h('div', { class: 'form-row' }, h('label', null, t('authMode')), authSel),
+        h('div', { class: 'form-row' }, h('label', null, t('monInterval')), monInt),
+      ),
+      h(
+        'div',
+        { class: 'prefs-row' },
+        h('label', { class: 'form-check' }, monEn, t('monEnabled')),
+        h('label', { class: 'form-check' }, autoRel, t('autoReload')),
+        h('label', { class: 'form-check' }, webUp, t('webUpdate')),
+      ),
+    );
+
+    const projCards = (rawCfg.projects || []).map((p, pIdx) => {
+      const strat = p.strategy || 'releases';
+      const stepsBox = h('div', { class: 'form-row' }, h('label', null, t('projSteps')));
+      function renderSteps() {
+        const list = (p.steps = p.steps || []);
+        stepsBox.replaceChildren(
+          h('label', null, t('projSteps')),
+          ...list.map((s, sIdx) =>
+            h(
+              'div',
+              { class: 'step-row' },
+              h('input', { type: 'text', value: s.name || '', placeholder: 'name', oninput: (e) => { s.name = e.target.value; } }),
+              h('input', { type: 'text', value: s.run || '', placeholder: 'command', oninput: (e) => { s.run = e.target.value; } }),
+              h('button', { type: 'button', class: 'btn danger', onclick: () => { list.splice(sIdx, 1); renderSteps(); } }, '×'),
+            ),
+          ),
+          h('button', { type: 'button', class: 'btn', onclick: () => { list.push({ name: 'step', run: 'echo ok' }); renderSteps(); } }, icon('plus', 'ico-sm'), t('addStep').replace(/^\+\s*/u, '')),
+        );
+      }
+      renderSteps();
+
+      return h(
+        'section',
+        { class: 'form-card' },
+        h(
+          'h3',
+          null,
+          h('span', { class: 'k-ico' }, icon('box', 'ico-sm'), `${p.id || 'project'}`),
+          rawCfg.projects.length > 1
+            ? h('button', { type: 'button', class: 'btn ghost danger-hover', onclick: () => { rawCfg.projects.splice(pIdx, 1); renderForm(); } }, icon('trash', 'ico-sm'), t('remove'))
+            : null,
+        ),
+        h(
+          'div',
+          { class: 'form-grid' },
+          h('div', { class: 'form-row' }, h('label', null, t('projName')), h('input', { type: 'text', value: p.name || p.id || '', oninput: (e) => { p.name = e.target.value; } })),
+          h('div', { class: 'form-row span-2' }, h('label', null, t('projRepo')), h('input', { type: 'text', value: p.repo || '', oninput: (e) => { p.repo = e.target.value; } })),
+          h('div', { class: 'form-row' }, h('label', null, t('projBranch')), h('input', { type: 'text', value: p.branch || 'main', oninput: (e) => { p.branch = e.target.value; } })),
+          h(
+            'div',
+            { class: 'form-row' },
+            h('label', null, t('projStrategy')),
+            h(
+              'select',
+              {
+                onchange: (e) => {
+                  p.strategy = e.target.value;
+                  if (p.strategy === 'releases') p.release = p.release || { dir: `/var/www/${p.id}` };
+                  else p.workdir = p.workdir || `/opt/${p.id}`;
+                  renderForm();
+                },
+              },
+              h('option', { value: 'command', selected: strat === 'command' }, 'command'),
+              h('option', { value: 'releases', selected: strat === 'releases' }, 'releases'),
+            ),
+          ),
+          strat === 'command'
+            ? h('div', { class: 'form-row span-2' }, h('label', null, t('projWorkdir')), h('input', { type: 'text', value: p.workdir || '', oninput: (e) => { p.workdir = e.target.value; } }))
+            : h('div', { class: 'form-row span-2' }, h('label', null, t('projReleaseDir')), h('input', { type: 'text', value: p.release?.dir || '', oninput: (e) => { p.release = p.release || {}; p.release.dir = e.target.value; } })),
+        ),
+        h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.autoDeploy !== false, onchange: (e) => { p.autoDeploy = e.target.checked; } }), t('projAutoDeploy')),
+        stepsBox,
+      );
+    });
+
+    const addProjBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn',
+        onclick: () => {
+          const n = (rawCfg.projects?.length || 0) + 1;
+          rawCfg.projects = rawCfg.projects || [];
+          rawCfg.projects.push({
+            id: `app-${n}`,
+            name: `app-${n}`,
+            repo: 'https://github.com/org/repo.git',
+            branch: 'main',
+            strategy: 'command',
+            workdir: `/opt/app-${n}`,
+            steps: [{ name: 'build', run: 'npm ci && npm run build' }],
+          });
+          renderForm();
+        },
+      },
+      t('addProject').replace(/^\+\s*/u, ''),
+    );
+
+    formBody.replaceChildren(generalCard, ...projCards, addProjBtn);
+  }
+
+  function switchMode(next) {
+    errEl.hidden = true;
+    if (next === 'json' && rawCfg) {
+      editor.value = JSON.stringify(rawCfg, null, 2);
+    } else if (next === 'form' && editor.value) {
+      try {
+        rawCfg = JSON.parse(editor.value);
+        renderForm();
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.hidden = false;
+        return;
+      }
+    }
+    mode = next;
+    formTabBtn.classList.toggle('active', mode === 'form');
+    jsonTabBtn.classList.toggle('active', mode === 'json');
+    formBody.hidden = mode !== 'form';
+    editor.hidden = mode !== 'json';
+    fmtBtn.hidden = mode !== 'json';
+  }
+
+  async function saveAll() {
+    errEl.hidden = true;
+    try {
+      const parsed = mode === 'json' ? JSON.parse(editor.value) : rawCfg;
+      await api('config', { method: 'PUT', body: { config: parsed } });
+      rawCfg = parsed;
+      editor.value = JSON.stringify(parsed, null, 2);
+      meta = await api('meta');
+      applyUiConfig(meta.ui);
+      showToast(t('savedReloaded'), 'ok');
+      hdr.setTs(true);
+    } catch (err) {
+      showToast(err.message, 'bad');
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+    }
+  }
+
+  const box = h(
+    'main',
+    { class: 'settings-box' },
+    prefs,
+    h('div', { class: 'subnav' }, h('strong', null, t('configTitle')), segTabs, h('div', { class: 'nav-actions' }, fmtBtn, saveBtn)),
+    errEl,
+    formBody,
+    editor,
+  );
+
+  api('config')
+    .then((res) => {
+      rawCfg = res.config;
+      editor.value = JSON.stringify(rawCfg, null, 2);
+      renderForm();
+      hdr.setTs(true);
+    })
+    .catch((err) => {
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+    });
+
+  return { el: box, destroy() {} };
+}
+
+let retryTimer = null;
+
+async function route() {
+  clearTimeout(retryTimer);
+  view?.destroy();
+  view = null;
+  clearHeaderTimers();
+
+  let session;
+  try {
+    session = await api('session');
+  } catch {
+    app.replaceChildren(h('p', { class: 'toast-error' }, t('failedLoad')));
+    retryTimer = setTimeout(route, 3000);
+    return;
+  }
+  if (!session.signedIn) {
+    view = loginView();
+    app.replaceChildren(view.el);
+    return;
+  }
+
+  try {
+    meta = await api('meta');
+    applyUiConfig(meta.ui);
+  } catch {
+    app.replaceChildren(h('p', { class: 'toast-error' }, t('failedLoad')));
+    retryTimer = setTimeout(route, 3000);
+    return;
+  }
+
+  const hash = location.hash.replace(/^#/u, '') || '/';
+  const defaultPid = meta.projects?.[0]?.id || 'default';
+
+  let projectId = defaultPid;
+  let tab = 'deploy';
+  let runId = null;
+  let unitsTarget = null;
+
+  if (hash === '/settings') {
+    tab = 'settings';
+  } else {
+    const m = /^\/p\/([a-z0-9-]+)(?:\/(monitor|units|logs)(?:\/([^/]+))?|\/r\/([0-9a-f-]+))?$/u.exec(hash);
+    if (m) {
+      projectId = m[1];
+      if (m[2] === 'logs') {
+        tab = 'units';
+        if (m[3]) unitsTarget = { kind: 'log', id: decodeURIComponent(m[3]) };
+      } else if (m[2]) {
+        tab = m[2];
+        if (m[2] === 'units' && m[3]) unitsTarget = { kind: 'unit', id: decodeURIComponent(m[3]) };
+      }
+      if (m[4]) runId = m[4];
+    }
+  }
+
+  currentProjectId = projectId;
+  currentTab = tab;
+
+  const hdr = buildHeader({ projectId, activeTab: tab, signedIn: session.signedIn });
+  if (tab === 'monitor') view = monitorView(projectId, hdr);
+  else if (tab === 'units') view = unitsView(projectId, hdr, unitsTarget);
+  else if (tab === 'settings') view = settingsView(hdr);
+  else view = deployView(projectId, runId, hdr);
+
+  app.replaceChildren(hdr.header, view.el);
+}
+
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    openCommandPalette();
+    return;
+  }
+  if (cmdBackdrop) return;
+  const tag = document.activeElement?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+    if (e.key === 'Escape') document.activeElement.blur();
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === '1' && currentProjectId) location.hash = `#/p/${currentProjectId}`;
+  else if (e.key === '2' && currentProjectId && meta?.monitorEnabled !== false) location.hash = `#/p/${currentProjectId}/monitor`;
+  else if (e.key === '3' && currentProjectId) location.hash = `#/p/${currentProjectId}/units`;
+  else if (e.key === '4' && meta?.allowConfigEdit) location.hash = '#/settings';
+  else view?.onKey?.(e);
+});
+
+window.addEventListener('hashchange', route);
+route();

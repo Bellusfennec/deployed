@@ -1,0 +1,93 @@
+{
+  "listen": { "host": "127.0.0.1", "port": 6767 },
+  "basePath": "/deploy",
+  "dataDir": "/var/lib/deployed",
+  "auth": false,
+  "ui": {
+    "title": "deployed",
+    "theme": "dark",
+    "lang": "en",
+    "timezone": "UTC",
+    "foldLines": 12,
+    "foldShow": 6,
+    "logRules": [
+      { "pattern": "^(new commit found|getting git pull|stopping|setting permissions|installing|applying|making|building|rebuilding|starting|checking health)", "cls": "stage" }
+    ]
+  },
+  "monitor": {
+    "enabled": true,
+    "intervalSec": 30,
+    "retentionDays": 7,
+    "tlsWarnDays": 14,
+    "host": { "enabled": true, "diskPath": "/" },
+    "gateway": { "enabled": true },
+    "lanTargets": [
+      { "id": "lan_api", "label": "internal-api (.30)", "host": "10.0.0.30", "ports": [80, 443] },
+      { "id": "lan_wiki", "label": "internal-docs (.60)", "host": "10.0.0.60", "ports": [80, 443] }
+    ],
+    "external": {
+      "enabled": true,
+      "tcp": { "host": "1.1.1.1", "port": 443 },
+      "dns": "example.org",
+      "http": "https://example.org/"
+    },
+    "units": [
+      { "id": "nginx", "label": "nginx", "unit": "nginx.service", "allowControl": false },
+      { "id": "postgresql", "label": "postgresql", "unit": "postgresql.service", "allowControl": false }
+    ]
+  },
+  "projects": [
+    {
+      "id": "monorepo-app",
+      "name": "monorepo-app",
+      "repo": "/opt/monorepo-app",
+      "branch": "dev",
+      "pollSeconds": 15,
+      "autoDeploy": true,
+      "strategy": "command",
+      "workdir": "/opt/monorepo-app",
+      "autoRollback": "onHealthFail",
+      "primaryUnit": "monorepo-app",
+      "units": [
+        { "id": "monorepo-app", "label": "monorepo-app", "unit": "monorepo-app.service", "allowControl": true }
+      ],
+      "preDeploy": [
+        { "name": "stop", "run": "sudo /usr/bin/systemctl stop monorepo-app" },
+        { "name": "perms", "run": "sudo /usr/bin/chown -R deploy:deploy /opt/monorepo-app && sudo /usr/bin/chmod -R u+rwX,g+rwX /opt/monorepo-app" }
+      ],
+      "steps": [
+        { "name": "install", "run": "yarn install" },
+        { "name": "migrate", "run": "yarn migrate:server:deploy", "continueOnError": true },
+        { "name": "generate", "run": "yarn workspace server run prisma:generate", "continueOnError": true },
+        { "name": "core", "run": "yarn build:core", "continueOnError": true },
+        { "name": "front", "run": "yarn build:web", "continueOnError": true },
+        { "name": "back", "run": "yarn build:server", "continueOnError": true }
+      ],
+      "postDeploy": [
+        { "name": "perms-post", "run": "sudo /usr/bin/chown -R deploy:deploy /opt/monorepo-app" },
+        { "name": "start", "run": "sudo /usr/bin/systemctl start monorepo-app" }
+      ],
+      "release": {
+        "health": {
+          "url": "http://127.0.0.1:8888/status",
+          "status": 200,
+          "timeoutSec": 160,
+          "intervalSec": 8
+        }
+      },
+      "monitor": {
+        "chain": [
+          { "id": "back_unit", "label": "systemd backend", "type": "systemd", "unit": "monorepo-app.service" },
+          { "id": "back_http", "label": ":8888/status", "type": "http", "url": "http://127.0.0.1:8888/status", "status": 200 },
+          { "id": "proxy", "label": "local proxy :10500", "type": "http", "url": "http://127.0.0.1:10500/" },
+          { "id": "public_url", "label": "app.example.com", "type": "http", "url": "https://app.example.com/" }
+        ],
+        "dependencies": [
+          { "id": "postgres", "label": "PostgreSQL", "type": "tcp", "host": "127.0.0.1", "port": 5432 },
+          { "id": "dns_local", "label": "DNS (app.example.com)", "type": "dns", "host": "app.example.com" }
+        ],
+        "tls": { "host": "app.example.com", "port": 443, "warnDays": 14 }
+      }
+    }
+  ]
+}

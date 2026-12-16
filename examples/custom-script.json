@@ -1,0 +1,27 @@
+{
+  "listen": { "host": "127.0.0.1", "port": 6767 },
+  "basePath": "/deploy",
+  "allowedHosts": ["app.example.com"],
+  "dataDir": "/var/lib/deployed",
+  "auth": { "passwordHash": "PASTE the output of: node /opt/deployed/bin/deployed.mjs hash-password" },
+  "projects": [
+    {
+      "id": "my-app",
+      "name": "My App",
+      "repo": "git@github.com:OWNER/my-app.git",
+      "branch": "main",
+      "sshKey": "/home/app-deploy/.ssh/deployed_github",
+      "pollSeconds": 30,
+      "strategy": "command",
+      "workdir": "/opt/my-app",
+      "steps": [
+        {
+          "name": "Deploy",
+          "run": "node scripts/deploy.mjs --ref \"$DEPLOY_SHA\" --backup-command \"sudo systemctl start my-app-backup.service\"",
+          "timeoutSec": 1800
+        }
+      ],
+      "rollbackSteps": [{ "name": "Roll back", "run": "node scripts/deploy.mjs rollback" }]
+    }
+  ]
+}
