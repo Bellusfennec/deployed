@@ -6,6 +6,7 @@ import {
   commitDiffCard,
   confirmButton,
   h,
+  helpTip,
   historyTable,
   LogView,
   pipelineView,
@@ -760,7 +761,7 @@ function deployView(projectId, routeRunId, hdr) {
   const chartsDetails = h(
     'details',
     { id: 'cd' },
-    h('summary', null, t('charts')),
+    h('summary', { class: 'k-ico' }, icon('barChart', 'ico-sm'), t('charts')),
     h('div', { id: 'panel' }, chartsEl),
   );
   chartsDetails.open = storeGet('deployed.charts') !== '0';
@@ -1052,7 +1053,7 @@ function deployView(projectId, routeRunId, hdr) {
         'span',
         { class: 'err-actions' },
         bannerFixBtn,
-        h('button', { type: 'button', class: 'btn', onclick: openDoctorDrawer }, icon('sliders', 'ico-sm'), t('doctorBtn')),
+        h('button', { type: 'button', class: 'btn', onclick: openDoctorDrawer }, icon('wrench', 'ico-sm'), t('doctorBtn')),
         h(
           'button',
           {
@@ -1171,7 +1172,7 @@ function deployView(projectId, routeRunId, hdr) {
         brCls = 'ok';
         brText = `${p.branch} · ${t('branchUpToDate')}`;
       }
-      items.push(h('span', { class: 'branch-chip' }, h('i', { class: `dot ${brCls}` }), brText));
+      items.push(h('span', { class: 'branch-chip' }, h('i', { class: `dot ${brCls}` }), icon('gitBranch', 'ico-sm'), brText));
     }
     if (L) {
       const st = L.ok ? 'ok' : 'bad';
@@ -1365,7 +1366,7 @@ function deployView(projectId, routeRunId, hdr) {
       const doctorBtn = h(
         'button',
         { type: 'button', class: 'btn', onclick: openDoctorDrawer },
-        icon('sliders', 'ico-sm'),
+        icon('wrench', 'ico-sm'),
         t('doctorBtn'),
       );
 
@@ -2160,6 +2161,7 @@ function settingsView(hdr) {
           syncFormTabVisibility();
         },
       },
+      icon(key === 'server' ? 'server' : key === 'monitor' ? 'activity' : 'box', 'ico-sm'),
       t(key === 'server' ? 'settingsTabServer' : key === 'monitor' ? 'settingsTabMonitor' : 'settingsTabProjects'),
     ),
   );
@@ -2285,7 +2287,7 @@ function settingsView(hdr) {
   const doctorBox = h(
     'details',
     { class: 'doctor-box' },
-    h('summary', { class: 'doctor-summary' }, h('strong', null, t('doctorTitle')), doctorBadge, h('div', { class: 'nav-actions' }, doctorFixBtn, doctorBtn)),
+    h('summary', { class: 'doctor-summary' }, h('strong', { class: 'k-ico' }, icon('wrench', 'ico-sm'), t('doctorTitle')), doctorBadge, h('div', { class: 'nav-actions' }, doctorFixBtn, doctorBtn)),
     doctorBody,
   );
 
@@ -2867,21 +2869,21 @@ function settingsView(hdr) {
         h('div', { class: 'form-row' }, h('label', null, t('authMode')), authSel),
         h('div', { class: 'form-row' }, h('label', null, t('serverHost')), listenHostIn),
         h('div', { class: 'form-row' }, h('label', null, t('serverPort')), portIn),
-        h('div', { class: 'form-row' }, h('label', null, t('basePath')), baseIn),
+        h('div', { class: 'form-row' }, h('label', null, t('basePath'), helpTip(t('helpBasePath'), { below: true })), baseIn),
         h('div', { class: 'form-row' }, h('label', null, t('dataDir')), dataDirIn),
         h('div', { class: 'form-row' }, h('label', null, t('concurrency')), concIn),
-        h('div', { class: 'form-row' }, h('label', null, t('cookieSecure')), cookieSecSel),
-        h('div', { class: 'form-row' }, h('label', null, t('foldLines')), foldLinesIn),
+        h('div', { class: 'form-row' }, h('label', null, t('cookieSecure'), helpTip(t('helpCookieSecure'))), cookieSecSel),
+        h('div', { class: 'form-row' }, h('label', null, t('foldLines'), helpTip(t('helpFoldLogs'))), foldLinesIn),
         h('div', { class: 'form-row' }, h('label', null, t('foldShow')), foldShowIn),
         h('div', { class: 'form-row' }, h('label', null, t('customCss')), customCssIn),
-        h('div', { class: 'form-row span-2' }, h('label', null, t('allowedHosts')), hostsIn),
+        h('div', { class: 'form-row span-2' }, h('label', null, t('allowedHosts'), helpTip(t('helpAllowedHosts'))), hostsIn),
       ),
       colorPalette,
       h(
         'div',
         { class: 'prefs-row' },
-        h('label', { class: 'form-check' }, trustProxyIn, t('trustProxy')),
-        h('label', { class: 'form-check' }, autoRel, t('autoReload')),
+        h('label', { class: 'form-check' }, trustProxyIn, t('trustProxy'), helpTip(t('helpTrustProxy'))),
+        h('label', { class: 'form-check' }, autoRel, t('autoReload'), helpTip(t('helpAutoReload'))),
         h('label', { class: 'form-check' }, webUp, t('webUpdate')),
       ),
       subSection(t('linksSection'), (ui.links || []).length, linksBox),
@@ -2895,15 +2897,15 @@ function settingsView(hdr) {
       h(
         'div',
         { class: 'form-grid' },
-        h('div', { class: 'form-row' }, h('label', null, t('monInterval')), monInt),
-        h('div', { class: 'form-row' }, h('label', null, t('monRetentionDays')), monRetIn),
-        h('div', { class: 'form-row' }, h('label', null, t('monTlsWarnDays')), monTlsWarnIn, monTlsOverrideEl),
+        h('div', { class: 'form-row' }, h('label', null, t('monInterval'), helpTip(t('helpMonInterval'), { below: true })), monInt),
+        h('div', { class: 'form-row' }, h('label', null, t('monRetentionDays'), helpTip(t('helpMonRetention'), { below: true })), monRetIn),
+        h('div', { class: 'form-row' }, h('label', null, t('monTlsWarnDays'), helpTip(t('helpMonTlsWarn'), { below: true })), monTlsWarnIn, monTlsOverrideEl),
       ),
       h(
         'div',
         { class: 'prefs-row' },
         h('label', { class: 'form-check' }, monEn, t('monEnabled')),
-        h('label', { class: 'form-check' }, monGwEn, t('monGateway')),
+        h('label', { class: 'form-check' }, monGwEn, t('monGateway'), helpTip(t('helpMonGateway'))),
       ),
       subSection(t('monHostSection'), monHost.enabled !== false ? 1 : 0, hostBox),
       subSection(t('monExternalSection'), monExt.enabled !== false ? 1 : 0, extBox),
@@ -3088,8 +3090,8 @@ function settingsView(hdr) {
         { class: 'form-grid' },
         h('div', { class: 'form-row' }, h('label', null, t('tlsHost')), h('input', { type: 'text', value: tlsObj.host || '', placeholder: t('tlsAutoHost'), oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.host = v; else delete tlsObj.host; syncTls(); } })),
         h('div', { class: 'form-row' }, h('label', null, t('tlsPort')), h('input', { type: 'number', value: String(tlsObj.port ?? 443), oninput: (e) => { tlsObj.port = Number(e.target.value) || 443; syncTls(); } })),
-        h('div', { class: 'form-row' }, h('label', null, t('sniDomain')), h('input', { type: 'text', value: tlsObj.sni || '', placeholder: 'example.com', oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.sni = v; else delete tlsObj.sni; syncTls(); } })),
-        h('div', { class: 'form-row' }, h('label', null, t('tlsWarnDaysOverride')), projTlsWarnIn),
+        h('div', { class: 'form-row' }, h('label', null, t('sniDomain'), helpTip(t('helpSni'))), h('input', { type: 'text', value: tlsObj.sni || '', placeholder: 'example.com', oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.sni = v; else delete tlsObj.sni; syncTls(); } })),
+        h('div', { class: 'form-row' }, h('label', null, t('tlsWarnDaysOverride'), helpTip(t('helpTlsOverride'))), projTlsWarnIn),
       );
 
       const rel = (p.release = p.release || {});
@@ -3117,7 +3119,7 @@ function settingsView(hdr) {
           h(
             'div',
             { class: 'form-row' },
-            h('label', null, t('projStrategy')),
+            h('label', null, t('projStrategy'), helpTip(t('helpStrategy'))),
             h(
               'select',
               {
@@ -3135,14 +3137,14 @@ function settingsView(hdr) {
           h(
             'div',
             { class: 'form-row' },
-            h('label', null, t('autoRollback')),
+            h('label', null, t('autoRollback'), helpTip(t('helpAutoRollback'))),
             h(
               'select',
               { onchange: (e) => { p.autoRollback = e.target.value; } },
               ...['onHealthFail', 'onStepFail', 'off'].map((v) => h('option', { value: v, selected: (p.autoRollback || 'onHealthFail') === v }, v)),
             ),
           ),
-          h('div', { class: 'form-row' }, h('label', null, t('primaryUnit')), h('input', { type: 'text', value: p.primaryUnit || '', placeholder: `${p.id}.service`, oninput: (e) => { if (e.target.value) p.primaryUnit = e.target.value; else delete p.primaryUnit; } })),
+          h('div', { class: 'form-row' }, h('label', null, t('primaryUnit'), helpTip(t('helpPrimaryUnit'))), h('input', { type: 'text', value: p.primaryUnit || '', placeholder: `${p.id}.service`, oninput: (e) => { if (e.target.value) p.primaryUnit = e.target.value; else delete p.primaryUnit; } })),
           h('div', { class: 'form-row' }, h('label', null, t('sshKey')), h('input', { type: 'text', value: p.sshKey || '', placeholder: '/home/deploy/.ssh/key', oninput: (e) => { if (e.target.value) p.sshKey = e.target.value; else delete p.sshKey; } })),
           h('div', { class: 'form-row' }, h('label', null, t('envFileLabel')), h('input', { type: 'text', value: p.envFile || '', placeholder: `/opt/${p.id}/.env`, oninput: (e) => { if (e.target.value.trim()) p.envFile = e.target.value.trim(); else delete p.envFile; } })),
           strat === 'command'
@@ -3154,7 +3156,7 @@ function settingsView(hdr) {
           h(
             'div',
             { class: 'form-row span-2' },
-            h('label', null, t('healthUrl')),
+            h('label', null, t('healthUrl'), helpTip(t('helpHealthUrl'))),
             h('input', {
               type: 'text',
               value: relHealth.url || '',

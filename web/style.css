@@ -581,7 +581,7 @@ tr.selected { background: rgba(88, 166, 255, .1); }
 .arr { color: var(--dim); }
 
 .vitals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 12px; min-width: 0; }
-.vcard { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; min-width: 0; overflow: hidden; background: var(--surface); }
+.vcard { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; min-width: 0; overflow: visible; background: var(--surface); }
 .vcard .k { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--mute); font-size: 11px; min-width: 0; }
 .vcard .v { font-size: 16px; margin: 2px 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vcard .v small { color: var(--dim); font-size: 11px; margin-left: 6px; }
@@ -594,7 +594,7 @@ tr.selected { background: rgba(88, 166, 255, .1); }
 .pbar > i.bad { background: var(--bad); }
 
 .groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; min-width: 0; }
-.grp { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; overflow: hidden; background: var(--surface); }
+.grp { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; overflow: visible; background: var(--surface); }
 .grp-h {
   font-size: 12px;
   color: var(--mute);
@@ -632,6 +632,55 @@ tr.selected { background: rgba(88, 166, 255, .1); }
 .inc-head { align-items: center; flex-wrap: wrap; gap: 8px; }
 .inc-controls { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; text-transform: none; letter-spacing: 0; }
 .inc-more { display: flex; align-items: center; gap: 8px; padding-top: 4px; border-top: 1px solid var(--line); }
+
+/* Contextual ? Help Tooltip */
+.ico-help { width: 12px; height: 12px; flex-shrink: 0; }
+.help-tip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dim);
+  cursor: help;
+  vertical-align: middle;
+  outline: none;
+  transition: color .12s ease;
+}
+.help-tip:hover, .help-tip:focus-visible { color: var(--acc); }
+.help-pop {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translate(-50%, 4px);
+  width: max-content;
+  max-width: 260px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.45;
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: normal;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, .42);
+  pointer-events: none;
+  opacity: 0;
+  z-index: 80;
+  transition: opacity .12s ease, transform .12s ease;
+}
+.help-tip.below .help-pop {
+  bottom: auto;
+  top: calc(100% + 6px);
+  transform: translate(-50%, -4px);
+}
+.help-tip:hover .help-pop,
+.help-tip:focus-visible .help-pop {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
 .inc-row {
   display: grid;
   grid-template-columns: 160px minmax(118px, auto) minmax(0, 1fr);
@@ -686,7 +735,7 @@ tr.selected { background: rgba(88, 166, 255, .1); }
 .form-card { border: 1px solid var(--line); border-radius: 6px; padding: 12px; display: flex; flex-direction: column; gap: 10px; background: var(--surface); }
 .form-card h3 { margin: 0; font-size: 13px; color: var(--acc); display: flex; justify-content: space-between; align-items: center; }
 .form-row { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
-.form-row label { color: var(--mute); font-size: 11px; }
+.form-row label { color: var(--mute); font-size: 11px; display: inline-flex; align-items: center; gap: 5px; }
 .form-row input[type='text'], .form-row input[type='number'], .form-row select { width: 100%; padding: 4px 8px; }
 .form-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
 .step-row { display: grid; grid-template-columns: 140px 1fr auto auto; gap: 8px; align-items: center; }

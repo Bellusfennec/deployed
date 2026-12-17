@@ -32,6 +32,15 @@ export function shaLink(sha, url) {
     : h('span', { class: 'sha' }, sha.slice(0, 7));
 }
 
+export function helpTip(text, { below = false } = {}) {
+  return h(
+    'span',
+    { class: `help-tip${below ? ' below' : ''}`, tabindex: '0', role: 'note', 'aria-label': text },
+    icon('helpCircle', 'ico-help'),
+    h('span', { class: 'help-pop' }, text),
+  );
+}
+
 export function confirmButton({ label, question, yes, no, onConfirm, key, danger = false }) {
   const holder = h('span', { class: 'confirm' });
   const reset = () => {

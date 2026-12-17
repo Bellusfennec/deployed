@@ -1,6 +1,6 @@
 import { fmtDateTime, fmtSec, fmtTime, getLang, t } from './i18n.js';
 import { icon } from './icons.js';
-import { h, showToast } from './views.js';
+import { h, helpTip, showToast } from './views.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const svgEl = (tag, attrs = {}, children = []) => {
@@ -147,9 +147,9 @@ function chainPill(c) {
   );
 }
 
-function chainRow(label, items) {
+function chainRow(label, items, tipText = null) {
   if (!items || !items.length) return null;
-  const row = [h('span', { class: 'chain-lbl' }, label)];
+  const row = [h('span', { class: 'chain-lbl k-ico' }, label, tipText ? helpTip(tipText, { below: true }) : null)];
   items.forEach((item, idx) => {
     if (idx > 0) row.push(h('span', { class: 'arr' }, '→'));
     row.push(chainPill(item));
@@ -187,8 +187,14 @@ function buildReportMarkdown(d) {
   return lines.filter((l) => l !== undefined).join('\n');
 }
 
+function groupIcon(id) {
+  if (id === 'app') return 'layers';
+  if (id === 'local') return 'server';
+  if (id === 'lan') return 'network';
+  if (id === 'ext') return 'globe';
+  return 'activity';
+}
 function localizeGroupTitle(g) {
-  if (g.id === 'app') return t('monGroupApp');
   if (g.id === 'local') return t('monGroupLocal');
   if (g.id === 'lan') return t('monGroupLan');
   if (g.id === 'ext') return t('monGroupExt');
@@ -280,7 +286,7 @@ export function renderMonitor(
       diag.detail || '',
       d.storageWarn ? h('span', { class: 'warn' }, ` · ${d.storageWarn}`) : null,
     ),
-    h('div', { class: 'chains' }, chainRow(t('trafficChain'), appChain), chainRow(t('hostNetChain'), d.chains?.net || [])),
+    h('div', { class: 'chains' }, chainRow(t('trafficChain'), appChain, t('helpTrafficChain')), chainRow(t('hostNetChain'), d.chains?.net || [])),
   );
 
   // Vitals
@@ -328,7 +334,7 @@ export function renderMonitor(
   const tlsCard = h(
     'div',
     { class: tlsCardCls, title: tlsTitle },
-    h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon(tls?.state === 'bad' || tls?.state === 'warn' ? 'shieldAlert' : 'shieldCheck', 'ico-sm'), t('tlsCert')), h('span', null, tls?.issuer || '')),
+    h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon(tls?.state === 'bad' || tls?.state === 'warn' ? 'shieldAlert' : 'shieldCheck', 'ico-sm'), t('tlsCert'), helpTip(t('helpTlsCard'), { below: true })), h('span', null, tls?.issuer || '')),
     h('div', { class: `v ${tlsCls}` }, h('i', { class: `dot ${tlsCls}${tls?.state === 'bad' || tls?.state === 'warn' ? ' pulse' : ''}` }), tlsVal, h('small', null, tlsSub)),
     h('div', { class: 'diag-sub' }, tls?.cn || ''),
   );
@@ -344,7 +350,7 @@ export function renderMonitor(
       return h(
         'section',
         { class: 'grp' },
-        h('div', { class: 'grp-h' }, h('span', null, localizeGroupTitle(g)), h('span', null, d.range)),
+        h('div', { class: 'grp-h' }, h('span', { class: 'k-ico' }, icon(groupIcon(g.id), 'ico-sm'), localizeGroupTitle(g)), h('span', null, d.range)),
         items.map((c) => {
           const cls = c.state === 'ok' ? 'ok' : c.state === 'warn' ? 'warn' : c.state === 'bad' ? 'bad' : 'muted';
           const upCls = c.uptime == null ? '' : c.uptime < 95 ? 'bad' : c.uptime < 99.5 ? 'warn' : 'ok';
@@ -427,7 +433,7 @@ export function renderMonitor(
     h(
       'div',
       { class: 'grp-h inc-head' },
-      h('span', { class: 'k-ico' }, icon('alertTriangle', 'ico-sm'), `${incTitle} (${filteredIncs.length})`),
+      h('span', { class: 'k-ico' }, icon('alertTriangle', 'ico-sm'), `${incTitle} (${filteredIncs.length})`, helpTip(t('helpIncidents'))),
       h('div', { class: 'inc-controls' }, scopeTabs, filterTabs),
     ),
     visibleIncs.length === 0
