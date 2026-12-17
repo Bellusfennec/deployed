@@ -1,4 +1,4 @@
-import { fmtDateTime, fmtSec, fmtTime, t } from './i18n.js';
+import { fmtDateTime, fmtSec, fmtTime, getLang, t } from './i18n.js';
 import { icon } from './icons.js';
 import { h, showToast } from './views.js';
 
@@ -187,11 +187,47 @@ function buildReportMarkdown(d) {
   return lines.filter((l) => l !== undefined).join('\n');
 }
 
+function localizeGroupTitle(g) {
+  if (g.id === 'app') return t('monGroupApp');
+  if (g.id === 'local') return t('monGroupLocal');
+  if (g.id === 'lan') return t('monGroupLan');
+  if (g.id === 'ext') return t('monGroupExt');
+  return g.title;
+}
+
+function localizeDiagnosis(diag = {}) {
+  if (getLang() !== 'ru') return diag;
+  let title = diag.title || '—';
+  let detail = diag.detail || '';
+  if (title === 'All checks healthy') title = t('diagAllOk');
+  else if (title === 'Waiting for first probe…') title = t('diagWaiting');
+  else if (title === 'High host resource usage') title = t('diagHighHost');
+  else if (title === 'Host lost external internet access') title = t('diagNoInternet');
+  else if (title === 'LAN host reachability issues') title = t('diagLanIssues');
+  else {
+    let m;
+    if ((m = /^TLS certificate expiring soon for (.+?) \((\d+)d left\)$/u.exec(title))) title = t('diagTlsExpiring', m[1], m[2]);
+    else if ((m = /^TLS certificate expired for (.+?)$/u.exec(title))) title = t('diagTlsExpired', m[1]);
+    else if ((m = /^Local service issue: (.+?)$/u.exec(title))) title = t('diagLocalSvc', m[1]);
+    else if ((m = /^Dependency unreachable: (.+?)$/u.exec(title))) title = t('diagDepDown', m[1]);
+  }
+  if (detail === 'App chain, dependencies, network, and host resources are normal.') detail = t('diagAllOkDetailChain');
+  else if (detail === 'Services, network, and host resources are normal.') detail = t('diagAllOkDetail');
+  else {
+    let m;
+    if ((m = /^Valid until (.+?)\.$/u.exec(detail))) detail = t('diagValidUntil', m[1]);
+    else if ((m = /^Expired (.+?)\.$/u.exec(detail))) detail = t('diagExpiredOn', m[1]);
+    else if ((m = /^Critical usage: (.+?)\.$/u.exec(detail))) detail = t('diagCriticalUsage', m[1]);
+    else if ((m = /^Unreachable: (.+?)\.$/u.exec(detail))) detail = t('diagUnreachable', m[1]);
+  }
+  return { ...diag, title, detail };
+}
+
 export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 'bars', animateReveal = false, stale = false } = {}) {
   container.classList.toggle('mon-stale', Boolean(stale));
   const revealCls = animateReveal ? ' mon-reveal' : '';
   const tickCls = !animateReveal && !stale ? ' mon-pulse-tick' : '';
-  const diag = d.diagnosis || {};
+  const diag = localizeDiagnosis(d.diagnosis || {});
   const lvl = diag.level === 'bad' ? 'bad' : diag.level === 'warn' ? 'warn' : 'ok';
   const appChain = d.chains?.app || [];
   const lastApp = appChain[appChain.length - 1];
@@ -221,7 +257,7 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
       'div',
       { class: 'diag-top' },
       h('div', { class: 'diag-title' }, h('i', { class: `dot ${lvl}${lvl === 'bad' ? ' pulse' : ''}` }), diag.title || '—'),
-      h('div', { class: 'diag-sub k-ico' }, `${pubUp}${d.interval}s · ${d.samples} pts`, reportBtn),
+      h('div', { class: 'diag-sub k-ico' }, `${pubUp}${d.interval}s · ${d.samples} ${t('samplesPts')}`, reportBtn),
     ),
     h(
       'div',
@@ -242,7 +278,7 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
   const cpuCard = h(
     'div',
     { class: 'vcard' },
-    h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon('cpu', 'ico-sm'), 'CPU'), h('span', null, host.cores ? `${host.cores} cores` : '')),
+    h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon('cpu', 'ico-sm'), 'CPU'), h('span', null, host.cores ? `${host.cores} ${t('cores')}` : '')),
     h('div', { class: 'v' }, cpuVal != null ? `${cpuVal}%` : '–', host.load != null ? h('small', null, `load ${host.load}`) : null),
     sparkSvg(hs.map((x) => x.cpu), 100, vitalMode, { timestamps: hs.map((x) => x.t ?? x.ts) }),
   );
@@ -293,7 +329,7 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
       return h(
         'section',
         { class: 'grp' },
-        h('div', { class: 'grp-h' }, h('span', null, g.title), h('span', null, d.range)),
+        h('div', { class: 'grp-h' }, h('span', null, localizeGroupTitle(g)), h('span', null, d.range)),
         items.map((c) => {
           const cls = c.state === 'ok' ? 'ok' : c.state === 'warn' ? 'warn' : c.state === 'bad' ? 'bad' : 'muted';
           const upCls = c.uptime == null ? '' : c.uptime < 95 ? 'bad' : c.uptime < 99.5 ? 'warn' : 'ok';

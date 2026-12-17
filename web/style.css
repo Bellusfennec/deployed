@@ -1490,10 +1490,6 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   to { opacity: 1; transform: translateY(0); }
 }
 
-.mon-stale {
-  opacity: .84;
-  transition: opacity .25s ease;
-}
 .mon-pulse-tick {
   animation: mon-tick .9s ease-out;
 }

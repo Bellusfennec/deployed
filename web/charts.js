@@ -195,7 +195,7 @@ export function renderCharts(container, timings, { onSelectRun } = {}) {
   }
   const titleSpan = document.createElement('span');
   titleSpan.className = 'muted small';
-  titleSpan.textContent = `${timings.length} runs`;
+  titleSpan.textContent = `${timings.length} ${t('runsCount')}`;
   modeWrap.append(titleSpan, seg);
   container.append(modeWrap);
 
@@ -241,11 +241,11 @@ export function renderCharts(container, timings, { onSelectRun } = {}) {
     days.push({
       v: ds.length,
       f: bad,
-      tip: `${day} · ${ds.length} deploys${bad ? `, ${bad} failed` : ''}`,
+      tip: `${day} · ${ds.length} ${t('deploysWord')}${bad ? `, ${bad} ${t('failedWord')}` : ''}`,
     });
   }
   const total14 = days.reduce((s, x) => s + x.v, 0);
-  container.append(cardEl(t('deploysPerDay'), days[13].v, `14d: ${total14}`, renderVisual(days, 14, null, (v) => String(Math.round(v)))));
+  container.append(cardEl(t('deploysPerDay'), days[13].v, `${t('last14d')}: ${total14}`, renderVisual(days, 14, null, (v) => String(Math.round(v)))));
 
   // Step durations
   const allStepKeys = [...new Set([...ORDER, ...r.flatMap((x) => Object.keys(x.dur || {}))])].filter((k) =>
@@ -260,7 +260,7 @@ export function renderCharts(container, timings, { onSelectRun } = {}) {
         f: bad ? v : 0,
         runId: x.id,
         commit: x.commit,
-        tip: `${x.commit}${by(x)} · ${x.ts?.slice(0, 16).replace('T', ' ')} · ${fmtSec(v)}${bad ? ' · failed' : ''}`,
+        tip: `${x.commit}${by(x)} · ${x.ts?.slice(0, 16).replace('T', ' ')} · ${fmtSec(v)}${bad ? ` · ${t('failedWord')}` : ''}`,
       };
     });
     const med = median(pts.map((p) => p.v));
@@ -273,7 +273,7 @@ export function renderCharts(container, timings, { onSelectRun } = {}) {
       f: x.healthy ? 0 : x.healthAttempts || 0,
       runId: x.id,
       commit: x.commit,
-      tip: `${x.commit}${by(x)} · ${x.healthAttempts || 0} attempts`,
+      tip: `${x.commit}${by(x)} · ${x.healthAttempts || 0} ${t('attemptsWord')}`,
     }));
     const maxA = Math.max(...pts.map((p) => p.v));
     container.append(cardEl(t('healthAttempts'), pts[pts.length - 1].v, `max ${maxA}`, renderVisual(pts, 30, null, (v) => String(Math.round(v)))));

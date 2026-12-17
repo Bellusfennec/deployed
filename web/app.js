@@ -570,7 +570,12 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     try {
       const s = await api(`monitor/summary?project=${encodeURIComponent(projectId)}`);
       const cls = s.level === 'ok' ? 'ok' : s.level === 'warn' ? 'warn' : s.level === 'bad' ? 'bad pulse' : 'muted';
-      monTab.replaceChildren(h('i', { class: `dot ${cls}` }), icon('activity', 'ico-sm'), s.text || t('tabMonitor'));
+      let monTxt = s.text || t('tabMonitor');
+      if (monTxt === 'monitor off') monTxt = t('monOff');
+      else if (monTxt === 'monitor…') monTxt = `${t('tabMonitor')}…`;
+      else if (monTxt === 'monitor') monTxt = t('tabMonitor');
+      else if (monTxt.startsWith('monitor (')) monTxt = `${t('tabMonitor')} ${monTxt.slice('monitor '.length)}`;
+      monTab.replaceChildren(h('i', { class: `dot ${cls}` }), icon('activity', 'ico-sm'), monTxt);
       monTab.title = s.title || '';
       setLiveStatusVisual({ busy: false, level: s.level });
     } catch {
@@ -823,7 +828,7 @@ function deployView(projectId, routeRunId, hdr) {
     drawer.classList.toggle('maximized', open && drawerExpanded);
     drawerSplitter.hidden = !open || drawerExpanded;
     grid.hidden = open && drawerExpanded;
-    drawerExpandBtn.title = drawerExpanded ? t('collapse') : t('expand');
+    drawerExpandBtn.title = drawerExpanded ? t('restore') : t('expand');
     drawerExpandBtn.replaceChildren(icon(drawerExpanded ? 'minimize' : 'maximize', 'ico-sm'));
   }
 
@@ -936,7 +941,7 @@ function deployView(projectId, routeRunId, hdr) {
     }
     drawer.hidden = false;
     syncDrawerLayout();
-    drawerBody.replaceChildren(h('div', { class: 'muted small' }, 'loading…'));
+    drawerBody.replaceChildren(h('div', { class: 'muted small' }, t('loading')));
     try {
       await loader();
     } catch (err) {
@@ -1498,7 +1503,7 @@ function monitorView(projectId, hdr) {
     lastData = cached.data;
     cachedAt = cached.cachedAt || Date.now();
     hasRenderedReal = true;
-    redraw({ animateReveal: true, stale: true });
+    redraw({ animateReveal: true, stale: false });
   } else {
     showStage({
       compact: true,
@@ -1526,7 +1531,7 @@ function monitorView(projectId, hdr) {
                 lastData = hit.data;
                 cachedAt = hit.cachedAt || Date.now();
                 hasRenderedReal = true;
-                redraw({ animateReveal: false, stale: true });
+                redraw({ animateReveal: false, stale: false });
               }
               retryNow();
             },
@@ -1934,7 +1939,7 @@ function unitsView(projectId, hdr, initialTarget = null) {
         ...logs.map((l) => ({ ...l, kind: 'log', label: `${l.label}.log` })),
       ];
       if (items.length === 0) {
-        logView.setText('No systemd units or log files configured for this project.');
+        logView.setText(t('noUnitsConfigured'));
         return;
       }
       const matchIdx = initialTarget
@@ -2762,7 +2767,7 @@ function settingsView(hdr) {
             { class: 'mini-row' },
             h('input', { type: 'text', value: obj.label || key, placeholder: 'label', oninput: (e) => { obj.label = e.target.value; mon.logs[key] = obj; } }),
             h('input', { type: 'text', value: obj.path || '', placeholder: '/var/log/app.log', oninput: (e) => { obj.path = e.target.value; mon.logs[key] = obj; } }),
-            h('input', { type: 'text', value: obj.step || '', placeholder: 'step (optional)', oninput: (e) => { if (e.target.value) obj.step = e.target.value; else delete obj.step; mon.logs[key] = obj; } }),
+            h('input', { type: 'text', value: obj.step || '', placeholder: t('stepOptional'), oninput: (e) => { if (e.target.value) obj.step = e.target.value; else delete obj.step; mon.logs[key] = obj; } }),
             h('button', { type: 'button', class: 'btn danger', onclick: () => { delete mon.logs[key]; drawGlobalLogs(); } }, '×'),
           );
         }),
@@ -2980,7 +2985,7 @@ function settingsView(hdr) {
               { class: 'mini-row' },
               h('input', { type: 'text', value: obj.label || key, placeholder: 'label', oninput: (e) => { obj.label = e.target.value; p.logs[key] = obj; } }),
               h('input', { type: 'text', value: obj.path || '', placeholder: '/var/log/app.log', oninput: (e) => { obj.path = e.target.value; p.logs[key] = obj; } }),
-              h('input', { type: 'text', value: obj.step || '', placeholder: 'step (optional)', oninput: (e) => { if (e.target.value) obj.step = e.target.value; else delete obj.step; p.logs[key] = obj; } }),
+              h('input', { type: 'text', value: obj.step || '', placeholder: t('stepOptional'), oninput: (e) => { if (e.target.value) obj.step = e.target.value; else delete obj.step; p.logs[key] = obj; } }),
               h('button', { type: 'button', class: 'btn danger', onclick: () => { delete p.logs[key]; drawProjLogs(); } }, '×'),
             );
           }),
@@ -3031,7 +3036,7 @@ function settingsView(hdr) {
         { class: 'form-grid' },
         h('div', { class: 'form-row' }, h('label', null, t('tlsHost')), h('input', { type: 'text', value: tlsObj.host || '', placeholder: t('tlsAutoHost'), oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.host = v; else delete tlsObj.host; syncTls(); } })),
         h('div', { class: 'form-row' }, h('label', null, t('tlsPort')), h('input', { type: 'number', value: String(tlsObj.port ?? 443), oninput: (e) => { tlsObj.port = Number(e.target.value) || 443; syncTls(); } })),
-        h('div', { class: 'form-row' }, h('label', null, 'SNI (domain)'), h('input', { type: 'text', value: tlsObj.sni || '', placeholder: 'example.com', oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.sni = v; else delete tlsObj.sni; syncTls(); } })),
+        h('div', { class: 'form-row' }, h('label', null, t('sniDomain')), h('input', { type: 'text', value: tlsObj.sni || '', placeholder: 'example.com', oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.sni = v; else delete tlsObj.sni; syncTls(); } })),
         h('div', { class: 'form-row' }, h('label', null, t('tlsWarnDaysOverride')), projTlsWarnIn),
       );
 
