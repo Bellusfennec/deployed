@@ -248,6 +248,16 @@ describe('monitor probes and diagnosis', () => {
       const summary = mon.getSummary('demo');
       assert.equal(summary.level, 'ok');
       assert.match(summary.text, /^monitor \(\d+ms\)$/);
+
+      // reloadConfig updates Monitor config & diagnosis immediately
+      const nextCfg = normalizeConfig({
+        ...config,
+        monitor: { ...config.monitor, intervalSec: 45, tlsWarnDays: 0 },
+      }, dir);
+      mon.reloadConfig(nextCfg);
+      const afterReload = await mon.getData({ projectId: 'demo', range: '1h' });
+      assert.equal(afterReload.interval, 45);
+      assert.equal(afterReload.hasConfiguredChecks, true);
     } finally {
       srv.close();
       rmSync(dir, { recursive: true, force: true });

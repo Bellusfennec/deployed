@@ -678,7 +678,13 @@ export class Monitor {
     } else if (!wasEnabled && !this.#stopped) {
       this.#loop();
     } else if (!this.#stopped) {
-      this.probeOnce().catch(() => {});
+      if (this.#probing) {
+        this.#probing.finally(() => {
+          if (!this.#stopped && this.#config.monitor?.enabled) this.probeOnce().catch(() => {});
+        });
+      } else {
+        this.probeOnce().catch(() => {});
+      }
     }
   }
 
@@ -807,25 +813,30 @@ export class Monitor {
     const statuses = await this.#scheduler.list().catch(() => []);
     const busyMap = Object.fromEntries(statuses.map((s) => [s.id, s.busy !== 'idle']));
 
+    const liveCfg = this.#config;
+    const liveMon = liveCfg.monitor ?? {};
+
     for (const { project, chainRes, depRes, tlsRes, dnsLocalRes } of projectResults) {
+      const liveProj = liveCfg.projects.find((p) => p.id === project.id) ?? project;
       const combined = [...chainRes, ...depRes, ...(dnsLocalRes ? [dnsLocalRes] : [])];
       checksByProject[project.id] = combined;
-      tlsByProject[project.id] = tlsRes;
-      if (tlsRes?.days != null) tlsMap[project.id] = tlsRes.days;
+      const effTls = this.#effectiveTls(project.id, tlsRes);
+      tlsByProject[project.id] = effTls;
+      if (effTls?.days != null) tlsMap[project.id] = effTls.days;
       allChecks.push(...combined);
       const byRaw = { ...globalById };
       for (const r of combined) byRaw[r.rawId] = r;
       diagByProject[project.id] = diagnose({
         checksById: byRaw,
-        project,
-        globalConfig: mon,
-        tls: tlsRes,
+        project: liveProj,
+        globalConfig: liveMon,
+        tls: effTls,
         host,
         deployActive: Boolean(busyMap[project.id]),
       });
     }
 
-    const diagGlobal = diagnose({ checksById: globalById, project: null, globalConfig: mon, tls: null, host });
+    const diagGlobal = diagnose({ checksById: globalById, project: null, globalConfig: liveMon, tls: null, host });
 
     const compactChecks = {};
     for (const c of allChecks) {

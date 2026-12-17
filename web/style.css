@@ -723,19 +723,6 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   font-size: 11px;
   color: var(--mute);
 }
-.pbar-svg {
-  display: block;
-  width: 100%;
-  height: 6px;
-  margin: 6px 0 4px;
-}
-.pbar-track { fill: var(--line); }
-.pbar-fill { fill: var(--acc); transition: width .35s ease; }
-.pbar-fill.ok { fill: var(--ok); }
-.pbar-fill.warn { fill: var(--warn); }
-.pbar-fill.bad { fill: var(--bad); }
-.pbar-fill.muted { fill: var(--dim); }
-.tls-badge { margin-left: 8px; vertical-align: 2px; }
 
 /* Top 2px live deploy progress bar */
 .top-progress {
@@ -826,7 +813,7 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   .conn-beacon::after, .conn-eq i, .conn-pill.is-recovered, .conn-hud-laser, .ecg-pulse,
   .orbit-cw, .orbit-ccw, .radar-sweep, .sat-orbit, .sonar-ring, .radar-core,
   .wave-path, .wow-skel-card::after, .wow-skel-group::after,
-  .mon-reveal, .mon-pulse-tick, .conn-hud, .vcard.tls-warn, .vcard.tls-bad {
+  .mon-reveal, .mon-pulse-tick, .conn-hud {
     animation: none !important;
   }
   * { transition: none !important; }
@@ -1270,24 +1257,10 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .vcard.tls-warn {
-  border-color: color-mix(in srgb, var(--warn) 52%, var(--line));
-  background: linear-gradient(180deg, color-mix(in srgb, var(--warn) 11%, var(--surface)) 0%, var(--surface) 100%);
-  box-shadow: 0 0 16px color-mix(in srgb, var(--warn) 16%, transparent);
-  animation: tls-warn-pulse 2.8s ease-in-out infinite;
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
 }
 .vcard.tls-bad {
-  border-color: color-mix(in srgb, var(--bad) 58%, var(--line));
-  background: linear-gradient(180deg, color-mix(in srgb, var(--bad) 13%, var(--surface)) 0%, var(--surface) 100%);
-  box-shadow: 0 0 18px color-mix(in srgb, var(--bad) 20%, transparent);
-  animation: tls-bad-pulse 2.2s ease-in-out infinite;
-}
-@keyframes tls-warn-pulse {
-  0%, 100% { box-shadow: 0 0 12px color-mix(in srgb, var(--warn) 12%, transparent); }
-  50% { box-shadow: 0 0 22px color-mix(in srgb, var(--warn) 26%, transparent); }
-}
-@keyframes tls-bad-pulse {
-  0%, 100% { box-shadow: 0 0 14px color-mix(in srgb, var(--bad) 16%, transparent); }
-  50% { box-shadow: 0 0 24px color-mix(in srgb, var(--bad) 30%, transparent); }
+  border-color: color-mix(in srgb, var(--bad) 50%, var(--line));
 }
 .wow-stage.mode-scanning { color: var(--acc); }
 .wow-stage.mode-reconnecting { color: var(--warn); }

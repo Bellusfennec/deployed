@@ -671,6 +671,7 @@ function buildHeader({ projectId, activeTab, signedIn }) {
   return {
     header,
     setConnState,
+    refreshMon: refreshMonChip,
     onRetry(fn) {
       retryHandler = fn;
     },
@@ -2578,21 +2579,23 @@ function settingsView(hdr) {
       value: String(mon.retentionDays ?? 7),
       oninput: (e) => { mon.retentionDays = Math.max(1, Number(e.target.value) || 7); },
     });
+    const onMonTlsWarn = (e) => {
+      const raw = e.target.value.trim();
+      if (raw === '') {
+        delete mon.tlsWarnDays;
+        return;
+      }
+      const n = Number(raw);
+      if (Number.isInteger(n) && n >= 0) mon.tlsWarnDays = n;
+      else delete mon.tlsWarnDays;
+    };
     const monTlsWarnIn = h('input', {
       type: 'number',
       min: '0',
       placeholder: '14',
       value: mon.tlsWarnDays != null ? String(mon.tlsWarnDays) : '',
-      oninput: (e) => {
-        const raw = e.target.value.trim();
-        if (raw === '') {
-          delete mon.tlsWarnDays;
-          return;
-        }
-        const n = Number(raw);
-        if (Number.isInteger(n) && n >= 0) mon.tlsWarnDays = n;
-        else delete mon.tlsWarnDays;
-      },
+      oninput: onMonTlsWarn,
+      onchange: onMonTlsWarn,
     });
     const monGw = (mon.gateway = mon.gateway || {});
     const monGwEn = h('input', {
@@ -2966,13 +2969,25 @@ function settingsView(hdr) {
         if (tlsObj.host || tlsObj.sni || tlsObj.warnDays !== undefined) pMon.tls = tlsObj;
         else delete pMon.tls;
       };
+      const onProjTlsWarn = (e) => {
+        const raw = e.target.value.trim();
+        if (raw === '') {
+          delete tlsObj.warnDays;
+          syncTls();
+          return;
+        }
+        const n = Number(raw);
+        if (Number.isInteger(n) && n >= 0) tlsObj.warnDays = n;
+        else delete tlsObj.warnDays;
+        syncTls();
+      };
       const tlsBox = h(
         'div',
         { class: 'form-grid' },
         h('div', { class: 'form-row' }, h('label', null, t('tlsHost')), h('input', { type: 'text', value: tlsObj.host || '', placeholder: t('tlsAutoHost'), oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.host = v; else delete tlsObj.host; syncTls(); } })),
         h('div', { class: 'form-row' }, h('label', null, t('tlsPort')), h('input', { type: 'number', value: String(tlsObj.port ?? 443), oninput: (e) => { tlsObj.port = Number(e.target.value) || 443; syncTls(); } })),
         h('div', { class: 'form-row' }, h('label', null, 'SNI (domain)'), h('input', { type: 'text', value: tlsObj.sni || '', placeholder: 'example.com', oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.sni = v; else delete tlsObj.sni; syncTls(); } })),
-        h('div', { class: 'form-row' }, h('label', null, t('tlsWarnDays')), h('input', { type: 'number', min: '0', value: tlsObj.warnDays ?? '', placeholder: String(mon.tlsWarnDays ?? 14), oninput: (e) => { const raw = e.target.value.trim(); if (raw === '') { delete tlsObj.warnDays; syncTls(); return; } const n = Number(raw); if (Number.isInteger(n) && n >= 0) tlsObj.warnDays = n; else delete tlsObj.warnDays; syncTls(); } })),
+        h('div', { class: 'form-row' }, h('label', null, t('tlsWarnDays')), h('input', { type: 'number', min: '0', value: tlsObj.warnDays ?? '', placeholder: String(mon.tlsWarnDays ?? 14), oninput: onProjTlsWarn, onchange: onProjTlsWarn })),
       );
 
       const rel = (p.release = p.release || {});
@@ -3151,6 +3166,7 @@ function settingsView(hdr) {
       applyUiConfig(meta.ui);
       showToast(t('savedReloaded'), 'ok');
       hdr.setTs(true);
+      hdr.refreshMon?.();
       runDoctor();
     } catch (err) {
       showToast(err.message, 'bad');
