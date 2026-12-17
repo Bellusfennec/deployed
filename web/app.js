@@ -2,7 +2,7 @@ import { renderCharts, whoLineEl } from './charts.js';
 import { fmtDateTime, fmtNowTime, fmtSec, getLang, getTimezone, setLang, setTimezone, t } from './i18n.js';
 import { icon } from './icons.js';
 import { analyzeRunLog, computeRunProgress } from './log-analysis.js';
-import { createConnHud, createWowStage, renderMonitor } from './monitor.js';
+import { createWowStage, renderMonitor } from './monitor.js';
 import {
   commitDiffCard,
   confirmButton,
@@ -777,7 +777,7 @@ function deployView(projectId, routeRunId, hdr) {
     logRules: meta?.ui?.logRules,
     foldLines: meta?.ui?.foldLines,
     foldShow: meta?.ui?.foldShow,
-    onModeChange: () => syncPipeVisibility(),
+    defaultExpanded: true,
     onToggleExpand: () => {
       logExpanded = !logExpanded;
       logView.setExpanded(logExpanded);
@@ -816,7 +816,7 @@ function deployView(projectId, routeRunId, hdr) {
     chartsSplitter.hidden = !chartsDetails.open;
   });
 
-  const deployMain = h('div', { class: 'deploy-main' }, pendingSlot, summarySlot, pipeSlot, logView.el);
+  const deployMain = h('div', { class: 'deploy-main' }, subnav, pendingSlot, summarySlot, pipeSlot, logView.el);
   grid.append(deployMain, chartsSplitter, chartsDetails);
 
   let drawerExpanded = false;
@@ -851,8 +851,7 @@ function deployView(projectId, routeRunId, hdr) {
   };
   drawerCloseBtn.onclick = () => closeDrawer();
 
-  const connHud = createConnHud({ hint: t('connDeployHint'), onRetry: () => retryNow() });
-  const root = h('main', null, errBanner, connHud.el, subnav, drawer, drawerSplitter, grid);
+  const root = h('main', null, errBanner, drawer, drawerSplitter, grid);
 
   let latest = null;
   let latestLogs = [];
@@ -915,6 +914,7 @@ function deployView(projectId, routeRunId, hdr) {
       logRules: meta?.ui?.logRules,
       foldLines: meta?.ui?.foldLines,
       foldShow: meta?.ui?.foldShow,
+      defaultExpanded: true,
     });
     drawerLogView.setText(text || '');
     if (live) drawerLogView.setLive(t('live'));
@@ -1294,18 +1294,10 @@ function deployView(projectId, routeRunId, hdr) {
       ]);
       latest = p;
       latestLogs = logsList;
-      const wasDisconnected = consecutiveFailures > 0;
       consecutiveFailures = 0;
       clearInterval(countdownTimer);
       countdownTimer = null;
       hdr.setConnState('online');
-      if (wasDisconnected) {
-        connHud.setState({ state: 'recovered' });
-        clearTimeout(recoverHudTimer);
-        recoverHudTimer = setTimeout(() => connHud.setState({ state: 'online' }), 2200);
-      } else {
-        connHud.setState({ state: 'online' });
-      }
       const busy = p.busy !== 'idle';
       const targetRunId = routeRunId ?? p.activeRun ?? p.runs[0]?.id ?? null;
       await attachRun(targetRunId);
@@ -1459,8 +1451,6 @@ function deployView(projectId, routeRunId, hdr) {
       const updateCountdown = () => {
         const leftMs = Math.max(0, nextRetryAt - Date.now());
         const sec = Math.ceil(leftMs / 1000);
-        const pct = delay > 0 ? Math.round((leftMs / delay) * 100) : 0;
-        connHud.setState({ state, attempt: consecutiveFailures, retryInSec: sec, progressPct: pct });
         hdr.setConnState(state, { retryInSec: sec });
       };
       clearTimeout(recoverHudTimer);
@@ -1554,9 +1544,8 @@ function monitorView(projectId, hdr) {
   const vitalBox = h('div', { class: 'rng' });
   const recheckBtn = h('button', { type: 'button', class: 'btn' }, icon('refresh', 'ico-sm'), t('recheck').replace(/^↻\s*/u, ''));
   const ctrl = h('div', { class: 'mon-ctrl' }, rngBox, stripBox, vitalBox, recheckBtn);
-  const connHud = createConnHud({ hint: t('connMonitorHint'), onRetry: () => retryNow() });
   const body = h('div', { class: 'mon' });
-  const root = h('main', null, ctrl, connHud.el, body);
+  const root = h('main', null, ctrl, body);
 
   function redraw({ animateReveal = false, stale = false } = {}) {
     if (lastData) {
@@ -1726,18 +1715,10 @@ function monitorView(projectId, hdr) {
       if (!data || typeof data !== 'object' || !Array.isArray(data.checks)) {
         throw new ApiError('Invalid monitor payload');
       }
-      const wasDisconnected = consecutiveFailures > 0;
       consecutiveFailures = 0;
       clearInterval(countdownTimer);
       countdownTimer = null;
       hdr.setConnState('online');
-      if (wasDisconnected) {
-        connHud.setState({ state: 'recovered' });
-        clearTimeout(recoverHudTimer);
-        recoverHudTimer = setTimeout(() => connHud.setState({ state: 'online' }), 2200);
-      } else {
-        connHud.setState({ state: 'online' });
-      }
 
       const hasAnyTelemetry = Boolean(data.checks.length > 0 || data.host?.ram_pct != null || data.tls);
       if (data.warmingUp && data.checks.length === 0) {
@@ -1794,15 +1775,7 @@ function monitorView(projectId, hdr) {
         if (lastData && lastData.checks?.length > 0) {
           if (!body.querySelector('.banner')) redraw({ animateReveal: false, stale: true });
           else body.classList.add('mon-stale');
-          connHud.setState({
-            state,
-            attempt: consecutiveFailures,
-            retryInSec: sec,
-            cachedAgeSec: cachedAt ? Math.round((Date.now() - cachedAt) / 1000) : null,
-            progressPct: pct,
-          });
         } else {
-          connHud.setState({ state: 'online' });
           showStage({
             compact: true,
             mode: state,
@@ -1841,7 +1814,6 @@ function monitorView(projectId, hdr) {
       wowStage = null;
       redraw({ animateReveal: !hasRenderedReal, stale: false });
       hasRenderedReal = true;
-      connHud.setState({ state: 'online' });
       hdr.setConnState('online');
       scheduleNext(15000);
     } catch (err) {
@@ -1881,7 +1853,7 @@ function stepLogView(projectId, runId, initialStepIdx, hdr) {
     logRules: meta?.ui?.logRules,
     foldLines: meta?.ui?.foldLines,
     foldShow: meta?.ui?.foldShow,
-    onModeChange: () => syncPipeVisibility(),
+    defaultExpanded: true,
     onToggleExpand: () => {
       logExpanded = !logExpanded;
       logView.setExpanded(logExpanded);
@@ -1968,7 +1940,7 @@ function unitsView(projectId, hdr, initialTarget = null) {
     logRules: meta?.ui?.logRules,
     foldLines: meta?.ui?.foldLines,
     foldShow: meta?.ui?.foldShow,
-    onModeChange: () => syncPipeVisibility(),
+    defaultExpanded: true,
     onToggleExpand: () => {
       logExpanded = !logExpanded;
       logView.setExpanded(logExpanded);

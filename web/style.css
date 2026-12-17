@@ -390,10 +390,12 @@ summary { cursor: pointer; color: var(--mute); user-select: none; font-size: 12p
   padding: 6px 0 2px;
 }
 #charts .card {
+  min-width: 0;
+  overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  padding: 7px 9px;
+  padding: 6px 8px;
   animation: view-enter .28s cubic-bezier(.16, 1, .3, 1) both;
 }
 #charts .card:nth-child(2) { animation-delay: .03s; }
@@ -401,7 +403,7 @@ summary { cursor: pointer; color: var(--mute); user-select: none; font-size: 12p
 #charts .card:nth-child(4) { animation-delay: .09s; }
 #charts .card:nth-child(n+5) { animation-delay: .12s; }
 .card .k { color: var(--mute); font-size: 11px; }
-.card .v { font-size: 15px; white-space: nowrap; }
+.card .v { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .v small { color: var(--dim); font-size: 11px; margin-left: 8px; }
 .card.main .v { color: var(--acc); }
 .card > svg { display: block; width: 100%; height: 26px; margin-top: 4px; }
@@ -934,7 +936,8 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   .deploy-grid details#cd {
     grid-column: 3;
     grid-row: 1;
-    overflow: auto;
+    overflow-y: auto;
+    overflow-x: hidden;
     padding-left: 12px;
     border-left: 1px solid var(--line);
   }
@@ -1629,7 +1632,19 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   border-radius: var(--radius);
   margin-bottom: 4px;
   background: var(--surface);
-  overflow: hidden;
+}
+.log-step.open > .log-step-row,
+.log-step.open > .log-step-head {
+  position: sticky;
+  top: -6px;
+  z-index: 2;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.log-step.open > .log-step-body {
+  border-top: 0;
+  border-radius: 0 0 var(--radius) var(--radius);
 }
 .log-step.failed {
   border-color: color-mix(in srgb, var(--bad) 48%, var(--line));

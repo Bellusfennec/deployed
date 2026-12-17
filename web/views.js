@@ -201,12 +201,14 @@ export class LogView {
   #errIdx = -1;
   #onModeChange = null;
   #runContext = null;
+  #defaultExpanded = false;
   #ro;
 
-  constructor({ logRules = [], foldLines = 12, foldShow = 6, onToggleExpand = null, onModeChange = null } = {}) {
+  constructor({ logRules = [], foldLines = 12, foldShow = 6, onToggleExpand = null, onModeChange = null, defaultExpanded = false } = {}) {
     this.#foldLines = foldLines;
     this.#foldShow = foldShow;
     this.#onModeChange = onModeChange;
+    this.#defaultExpanded = Boolean(defaultExpanded);
     if (logRules?.length) {
       const compiled = [];
       for (const r of logRules) {
@@ -540,7 +542,7 @@ export class LogView {
           ? true
           : this.#userToggledSteps.has(sec.index)
             ? this.#userToggledSteps.get(sec.index)
-            : status === 'running' || status === 'failed' || sec.errors > 0;
+            : this.#defaultExpanded || status === 'running' || status === 'failed' || sec.errors > 0;
         if (!isOpen) anyClosed = true;
 
         const dotCls =
