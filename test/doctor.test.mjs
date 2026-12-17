@@ -208,7 +208,7 @@ describe('doctor diagnostics', () => {
       webDir: join(process.cwd(), 'web'),
       onDoctorFix: async () => {
         called = true;
-        return { ok: true, output: 'fixed perms' };
+        return { ok: true, needsRestart: true, output: 'fixed perms' };
       },
     });
     await new Promise((res) => app.listen(0, '127.0.0.1', res));
@@ -222,6 +222,7 @@ describe('doctor diagnostics', () => {
       const body = await resp.json();
       assert.equal(called, true);
       assert.equal(body.ok, true);
+      assert.equal(body.restarting, true);
       assert.equal(body.output, 'fixed perms');
       assert.equal(body.report.projects[0].id, 'demo');
     } finally {

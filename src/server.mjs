@@ -272,7 +272,12 @@ export function createApp({
       if (!onDoctorFix) throw new HttpError(403, 'doctor fix disabled');
       try {
         const out = await onDoctorFix();
-        return json(res, 200, { ok: true, output: out?.output || '', report: await diagnoseAll(state.config) });
+        return json(res, 200, {
+          ok: true,
+          restarting: Boolean(out?.needsRestart),
+          output: out?.output || '',
+          report: await diagnoseAll(state.config),
+        });
       } catch (err) {
         throw new HttpError(400, err.message);
       }

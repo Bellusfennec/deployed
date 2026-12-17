@@ -748,7 +748,13 @@ async function serve(config, configPath) {
     webDir: join(root, 'web'),
     onConfigReload,
     onSelfUpdate,
-    onDoctorFix: () => runWebDoctorFix(configPath, { binPath: join(root, 'bin', 'deployed.mjs') }),
+    onDoctorFix: async () => {
+      const res = await runWebDoctorFix(configPath, { binPath: join(root, 'bin', 'deployed.mjs') });
+      if (res?.needsRestart) {
+        setTimeout(() => shutdown('DOCTOR_FIX', 75), 400);
+      }
+      return res;
+    },
     log: say,
   });
 

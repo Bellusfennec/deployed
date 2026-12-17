@@ -963,57 +963,6 @@ function deployView(projectId, routeRunId, hdr) {
     }
   }
 
-  function openDoctorDrawer() {
-    toggleDrawer(
-      'doctor',
-      async () => {
-        const rep = await api('doctor');
-        const reportSlot = h('div', null, renderDoctorReport(rep, { projectId }));
-        const recheckBtn = h(
-          'button',
-          {
-            type: 'button',
-            class: 'btn',
-            onclick: () => {
-              drawerMode = null;
-              openDoctorDrawer();
-            },
-          },
-          t('doctorRun'),
-        );
-        const fixBtn = meta?.allowDoctorFix
-          ? h(
-              'button',
-              {
-                type: 'button',
-                class: 'btn primary',
-                onclick: async () => {
-                  fixBtn.disabled = true;
-                  fixBtn.textContent = t('doctorFixing');
-                  try {
-                    const res = await api('doctor/fix', { method: 'POST' });
-                    showToast(t('doctorFixed'), 'ok');
-                    reportSlot.replaceChildren(renderDoctorReport(res.report, { projectId }));
-                  } catch (err) {
-                    showToast(err.message, 'bad');
-                  } finally {
-                    fixBtn.disabled = false;
-                    fixBtn.textContent = t('doctorFixPerms');
-                  }
-                },
-              },
-              t('doctorFixPerms'),
-            )
-          : null;
-        drawerBody.replaceChildren(
-          h('div', { class: 'subnav' }, h('div', { class: 'nav-actions' }, recheckBtn, fixBtn)),
-          reportSlot,
-        );
-      },
-      { title: t('doctorTitle') },
-    );
-  }
-
   function updatePermBanner(run, project) {
     const msg =
       run?.status === 'failed' && /permission denied|could not lock|dubious ownership|sudo/iu.test(run.note || '')
@@ -1039,8 +988,8 @@ function deployView(projectId, routeRunId, hdr) {
               bannerFixBtn.disabled = true;
               bannerFixBtn.textContent = t('doctorFixing');
               try {
-                await api('doctor/fix', { method: 'POST' });
-                showToast(t('doctorFixed'), 'ok');
+                const res = await api('doctor/fix', { method: 'POST', timeoutMs: 35000 });
+                showToast(res?.restarting ? `${t('doctorFixed')} · ${t('updating')}` : t('doctorFixed'), 'ok');
                 errBanner.hidden = true;
                 delete errBanner.dataset.kind;
               } catch (err) {
@@ -1060,7 +1009,9 @@ function deployView(projectId, routeRunId, hdr) {
         'span',
         { class: 'err-actions' },
         bannerFixBtn,
-        h('button', { type: 'button', class: 'btn', onclick: openDoctorDrawer }, icon('wrench', 'ico-sm'), t('doctorBtn')),
+        meta?.allowConfigEdit
+          ? h('button', { type: 'button', class: 'btn', onclick: () => { location.hash = '#/settings'; } }, icon('wrench', 'ico-sm'), t('doctorBtn'))
+          : null,
         h(
           'button',
           {
@@ -1501,14 +1452,7 @@ function deployView(projectId, routeRunId, hdr) {
         icon('scroll', 'ico-sm'),
         t('daemonLog'),
       );
-      const doctorBtn = h(
-        'button',
-        { type: 'button', class: 'btn', onclick: openDoctorDrawer },
-        icon('wrench', 'ico-sm'),
-        t('doctorBtn'),
-      );
-
-      navActions.replaceChildren(...[deployBtn, customDeployBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn, doctorBtn].filter(Boolean));
+      navActions.replaceChildren(...[deployBtn, customDeployBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn].filter(Boolean));
       updatePermBanner(shownRun, p);
     } catch (err) {
       if (err instanceof AuthError) return route();
@@ -2408,8 +2352,8 @@ function settingsView(hdr) {
             doctorFixBtn.disabled = true;
             doctorFixBtn.textContent = t('doctorFixing');
             try {
-              const res = await api('doctor/fix', { method: 'POST' });
-              showToast(t('doctorFixed'), 'ok');
+              const res = await api('doctor/fix', { method: 'POST', timeoutMs: 35000 });
+              showToast(res?.restarting ? `${t('doctorFixed')} · ${t('updating')}` : t('doctorFixed'), 'ok');
               doctorBadge.className = `pill ${res.report.ok ? 'success' : 'failed'}`;
               doctorBadge.textContent = res.report.ok ? t('doctorAllOk') : t('doctorIssues');
               doctorBox.open = !res.report.ok;

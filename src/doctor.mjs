@@ -531,9 +531,18 @@ export async function fixAll(
           const groupName = grpLine.trim().split(':')[0];
           if (groupName) {
             resolvedGroupName = groupName;
-            await execFileAsync('usermod', ['-aG', groupName, details.user], { timeout: 5000 });
-            log(`Added ${details.user} to group ${groupName} (for ${workdir})`);
-            needsRestart = true;
+            let inGroup = false;
+            try {
+              const { stdout: groupsOut } = await execFileAsync('id', ['-nG', details.user], { timeout: 5000 });
+              inGroup = groupsOut.trim().split(/\s+/u).includes(groupName);
+            } catch {
+              /* ignore id lookup failure */
+            }
+            if (!inGroup) {
+              await execFileAsync('usermod', ['-aG', groupName, details.user], { timeout: 5000 });
+              log(`Added ${details.user} to group ${groupName} (for ${workdir})`);
+              needsRestart = true;
+            }
             if (await ensureSupplementaryGroupInUnit(serviceFile, groupName, log)) {
               needsRestart = true;
             }
@@ -603,12 +612,21 @@ export async function fixAll(
   }
 
   if (needsRestart) {
-    try {
-      await execFileAsync('systemctl', ['daemon-reload'], { timeout: 15_000 });
-      await execFileAsync('systemctl', ['restart', 'deployed'], { timeout: 15_000 });
-      log('Reloaded systemd and restarted deployed.service.');
-    } catch (err) {
-      log(`Note: could not restart deployed.service automatically (${err.message}). Run: sudo systemctl daemon-reload && sudo systemctl restart deployed`);
+    if (permsOnly) {
+      try {
+        await execFileAsync('systemctl', ['daemon-reload'], { timeout: 15_000 });
+      } catch {
+        /* ignore if systemd not available */
+      }
+      log('DEPLOYED_NEEDS_RESTART');
+    } else {
+      try {
+        await execFileAsync('systemctl', ['daemon-reload'], { timeout: 15_000 });
+        await execFileAsync('systemctl', ['restart', 'deployed'], { timeout: 15_000 });
+        log('Reloaded systemd and restarted deployed.service.');
+      } catch (err) {
+        log(`Note: could not restart deployed.service automatically (${err.message}). Run: sudo systemctl daemon-reload && sudo systemctl restart deployed`);
+      }
     }
   }
 }
@@ -625,7 +643,14 @@ export async function runWebDoctorFix(configPath, { binPath, nodePath = process.
     : ['-n', nodePath, binPath, 'doctor', '--fix-perms', '--config', configPath];
   try {
     const { stdout, stderr } = await execFileAsync(cmd, args, { timeout: 30_000, windowsHide: true });
-    return { ok: true, output: (stdout || stderr || '').trim() };
+    const rawOut = (stdout || stderr || '').trim();
+    const needsRestart = /\bDEPLOYED_NEEDS_RESTART\b/u.test(rawOut);
+    const output = rawOut
+      .split(/\r?\n/u)
+      .filter((line) => line.trim() !== 'DEPLOYED_NEEDS_RESTART')
+      .join('\n')
+      .trim();
+    return { ok: true, needsRestart, output };
   } catch (err) {
     const msg = String(err.stderr || err.message || 'fix failed').trim();
     if (/password is required|not allowed|a password/iu.test(msg)) {
