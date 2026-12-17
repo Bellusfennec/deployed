@@ -89,8 +89,10 @@ export function planSteps(project, kind) {
 }
 
 class Execution {
-  constructor({ run, project, store, signal, env, previousSha = null }) {
+  constructor({ run, project, store, signal, env, previousSha = null, skipSteps = [], fromStep = 0 }) {
     Object.assign(this, { run, project, store, signal, env, previousSha });
+    this.skipSteps = new Set((skipSteps ?? []).map(String));
+    this.fromStep = Number.isInteger(fromStep) && fromStep > 0 ? fromStep : 0;
     this.cursor = 0;
     this.base = null;
     this.release = null;
@@ -140,6 +142,12 @@ class Execution {
   }
 
   userStep(step) {
+    const nextIndex = this.cursor;
+    if (this.skipSteps.has(step.name) || nextIndex < this.fromStep) {
+      this.cursor += 1;
+      const reason = nextIndex < this.fromStep ? 'skipped (retry from later step)' : 'skipped by user';
+      return this.run.stepSkipped(nextIndex, reason);
+    }
     return this.step(
       () => this.command(step.run, { cwd: step.cwd ? resolve(this.base, step.cwd) : undefined, ...step }),
       { softFailName: step.continueOnError ? step.name : null },
@@ -196,7 +204,13 @@ class Execution {
       this.switched = true;
     });
     if (project.release.restart) await this.step(() => this.restart(dir));
-    if (project.release.health) await this.step(() => this.health());
+    if (project.release.health) {
+      if (this.skipSteps.has('Health check')) {
+        await this.run.stepSkipped(this.cursor++, 'skipped by user');
+      } else {
+        await this.step(() => this.health());
+      }
+    }
   }
 
   /** After a failed activation: put the old release back. Returns its folder, or null. */
@@ -262,19 +276,35 @@ class Execution {
     const { project, run } = this;
     this.base = project.workdir;
     const lastGoodSha = (await currentHead(project, this.base)) ?? this.previousSha;
-    await this.step(async () => {
-      const sha = await syncWorkdir(project);
-      const info = await commitInfo(project, join(this.base, '.git'), sha);
-      this.run.log(`${info.sha.slice(0, 7)} ${info.subject} (${info.author})`);
-      await this.setCommit(info);
-      const diff = await commitRangeStats(project, join(this.base, '.git'), lastGoodSha, sha);
-      if (diff) await this.run.setDiff(diff);
-    });
+    if (this.fromStep > 0 && lastGoodSha && (await exists(join(this.base, '.git')))) {
+      await this.run.stepSkipped(this.cursor++, 'skipped (retry from later step)');
+      try {
+        const info = await commitInfo(project, join(this.base, '.git'), lastGoodSha);
+        await this.setCommit(info);
+      } catch {
+        /* ignore if commit info unavailable */
+      }
+    } else {
+      await this.step(async () => {
+        const sha = await syncWorkdir(project);
+        const info = await commitInfo(project, join(this.base, '.git'), sha);
+        this.run.log(`${info.sha.slice(0, 7)} ${info.subject} (${info.author})`);
+        await this.setCommit(info);
+        const diff = await commitRangeStats(project, join(this.base, '.git'), lastGoodSha, sha);
+        if (diff) await this.run.setDiff(diff);
+      });
+    }
     try {
       for (const step of project.preDeploy ?? []) await this.userStep(step);
       for (const step of project.steps) await this.userStep(step);
       for (const step of project.postDeploy ?? []) await this.userStep(step);
-      if (project.release.health) await this.step(() => this.health());
+      if (project.release.health) {
+        if (this.skipSteps.has('Health check')) {
+          await this.run.stepSkipped(this.cursor++, 'skipped by user');
+        } else {
+          await this.step(() => this.health());
+        }
+      }
     } catch (error) {
       const shouldRollback =
         !(error instanceof Cancelled) &&
@@ -338,9 +368,9 @@ const METHODS = {
  * Carries out a planned run to its end and records the outcome on it. It never throws:
  * a failure, a cancel or a crash all end as a finished run with a note.
  */
-export async function execute({ run, project, store, signal, env, previousSha = null }) {
+export async function execute({ run, project, store, signal, env, previousSha = null, skipSteps = [], fromStep = 0 }) {
   for (const s of planSteps(project, run.data.kind)) run.addStep(s.name, s.key);
-  const x = new Execution({ run, project, store, signal, env, previousSha });
+  const x = new Execution({ run, project, store, signal, env, previousSha, skipSteps, fromStep });
   try {
     await run.begin();
     await x[METHODS[run.data.kind][project.strategy]]();

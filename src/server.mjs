@@ -14,6 +14,7 @@ const FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/views.js': ['views.js', 'text/javascript; charset=utf-8'],
+  '/log-analysis.js': ['log-analysis.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
   '/charts.js': ['charts.js', 'text/javascript; charset=utf-8'],
   '/monitor.js': ['monitor.js', 'text/javascript; charset=utf-8'],
@@ -362,20 +363,28 @@ export function createApp({
     }
 
     if (path === '/api/projects' && method === 'GET') return json(res, 200, await scheduler.list());
-    const m = /^\/api\/projects\/([a-z0-9-]+)(?:\/(deploy|cancel|rollback)|\/(timings)|\/runs\/([0-9a-f-]+)(?:\/(log|stream)|\/steps\/(\d+)\/log)?)?$/u.exec(path);
+    const m = /^\/api\/projects\/([a-z0-9-]+)(?:\/(deploy|cancel|rollback)|\/(timings|pending)|\/runs\/([0-9a-f-]+)(?:\/(log|stream)|\/steps\/(\d+)\/log)?)?$/u.exec(path);
     if (!m) throw new HttpError(404, 'not found');
-    const [, id, action, timingsFlag, runId, sub, stepIdx] = m;
+    const [, id, action, subFlag, runId, sub, stepIdx] = m;
     if (action) {
       if (method !== 'POST') throw new HttpError(405, 'use POST');
-      if (action === 'deploy') scheduler.deploy(id);
+      if (action === 'deploy') {
+        const body = await readBody(req);
+        const skipSteps = Array.isArray(body?.skipSteps) ? body.skipSteps.filter((s) => typeof s === 'string') : [];
+        const fromStep = Number.isInteger(body?.fromStep) && body.fromStep >= 0 ? body.fromStep : 0;
+        scheduler.deploy(id, { skipSteps, fromStep });
+      }
       else if (action === 'cancel') scheduler.cancel(id);
       else await scheduler.rollback(id, String((await readBody(req)).release ?? ''));
       return json(res, 202, { ok: true });
     }
     if (method !== 'GET') throw new HttpError(405, 'use GET');
-    if (timingsFlag) {
+    if (subFlag === 'timings') {
       scheduler.project(id);
       return json(res, 200, await store.listTimings(id, Number(url.searchParams.get('limit')) || 200));
+    }
+    if (subFlag === 'pending') {
+      return json(res, 200, await scheduler.pending(id));
     }
     if (!runId) return json(res, 200, await scheduler.detail(id));
     scheduler.project(id);

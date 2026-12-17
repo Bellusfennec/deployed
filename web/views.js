@@ -1,5 +1,6 @@
 import { duration, fmtDayKey, fmtSec, relativeTime, t } from './i18n.js';
 import { icon } from './icons.js';
+import { analyzeRunLog, classifyLogLine, computeDowntimeMs, computeRunProgress } from './log-analysis.js';
 
 /** Builds an element; text always goes in as text, never as markup. */
 export function h(tag, props, ...children) {
@@ -168,13 +169,6 @@ export function commitDiffCard(timing) {
   );
 }
 
-const DEFAULT_RULES = [
-  [/FAILED|FAILURE|Failed with result|Scheduled restart job|deploy failed|rolling back|Traceback|Exception|\berror\b|npm ERR|ERR!|fatal:/i, 'bad'],
-  [/^>> .* OK \(|^deploy ok|^Started .+\.service/i, 'ok'],
-  [/^##deployed step \d+:/, 'stage'],
-  [/checking commits$|^local \w+ remote \w+|^pam_unix\(sudo:session\)|^\s*\S+ : .*COMMAND=/, 'noise'],
-];
-
 const storeGet = (k) => {
   try {
     return localStorage.getItem(k);
@@ -190,17 +184,20 @@ const storeSet = (k, v) => {
   }
 };
 
-/** Terminal log viewer with noise filtering, custom regex rules, folding, search, copy/download and smart stick-to-bottom. */
+/** Terminal log viewer with accordion step mode, noise filtering, custom regex rules, folding, search, copy/download and smart stick-to-bottom. */
 export class LogView {
   #raw = '';
   #stick = true;
   #userTs = 0;
   #expanded = new Set();
-  #rules = DEFAULT_RULES;
+  #customRules = [];
   #foldLines = 12;
   #foldShow = 6;
   #filterText = '';
   #steps = [];
+  #expectedByStep = {};
+  #mode = storeGet('deployed.logMode') === 'raw' ? 'raw' : 'steps';
+  #userToggledSteps = new Map();
   #errIdx = -1;
   #ro;
 
@@ -216,11 +213,15 @@ export class LogView {
           /* ignore */
         }
       }
-      this.#rules = [...compiled, ...DEFAULT_RULES];
+      this.#customRules = compiled;
     }
 
     this.noise = h('input', { type: 'checkbox', id: 'noise-toggle' });
     this.noise.checked = storeGet('deployed.noise') !== '0';
+    this.modeStepsBtn = h('button', { type: 'button', class: this.#mode === 'steps' ? 'active' : '', onclick: () => this.setMode('steps') }, t('logModeSteps'));
+    this.modeRawBtn = h('button', { type: 'button', class: this.#mode === 'raw' ? 'active' : '', onclick: () => this.setMode('raw') }, t('logModeRaw'));
+    this.modeBox = h('div', { class: 'rng log-mode' }, this.modeStepsBtn, this.modeRawBtn);
+    this.foldAllBtn = h('button', { type: 'button', class: 'btn ghost', onclick: () => this.#toggleAllSteps() }, t('expandAll'));
     this.filterInput = h('input', {
       type: 'search',
       class: 'log-filter',
@@ -262,6 +263,16 @@ export class LogView {
       this.downBtn.hidden = this.#stick;
     });
     this.pre.addEventListener('click', (e) => {
+      const stepHead = e.target?.closest?.('[data-step-toggle]');
+      if (stepHead) {
+        const idx = Number(stepHead.dataset.stepToggle);
+        const isOpen = stepHead.dataset.stepOpen === '1';
+        this.#userToggledSteps.set(idx, !isOpen);
+        const top = this.pre.scrollTop;
+        this.#rerender();
+        this.pre.scrollTop = top;
+        return;
+      }
       const k = e.target?.dataset?.foldKey;
       if (k === undefined) return;
       if (this.#expanded.has(k)) this.#expanded.delete(k);
@@ -285,6 +296,8 @@ export class LogView {
         h(
           'div',
           { class: 'logbar-left' },
+          this.modeBox,
+          this.foldAllBtn,
           h('label', null, this.noise, t('hideNoise')),
           this.filterInput,
           this.matchInfo,
@@ -334,6 +347,48 @@ export class LogView {
 
   setSteps(steps) {
     this.#steps = steps ?? [];
+    if (this.#raw) this.#rerender();
+  }
+
+  setExpectedTimings(expectedByStep) {
+    this.#expectedByStep = expectedByStep ?? {};
+    if (this.#raw && this.#mode === 'steps') this.#rerender();
+  }
+
+  getMode() {
+    return this.#mode;
+  }
+
+  setMode(mode) {
+    const next = mode === 'raw' ? 'raw' : 'steps';
+    if (next === this.#mode) return;
+    this.#mode = next;
+    storeSet('deployed.logMode', next);
+    this.modeStepsBtn.classList.toggle('active', next === 'steps');
+    this.modeRawBtn.classList.toggle('active', next === 'raw');
+    this.#rerender();
+  }
+
+  focusStep(idx) {
+    if (this.#mode !== 'steps') this.setMode('steps');
+    this.#userToggledSteps.set(idx, true);
+    this.#stick = false;
+    this.#rerender();
+    requestAnimationFrame(() => {
+      const el = this.pre.querySelector(`[data-step-idx="${idx}"]`);
+      if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    });
+  }
+
+  #toggleAllSteps() {
+    const sections = this.pre.querySelectorAll('[data-step-toggle]');
+    const anyClosed = [...sections].some((el) => el.dataset.stepOpen !== '1');
+    for (const el of sections) {
+      this.#userToggledSteps.set(Number(el.dataset.stepToggle), anyClosed);
+    }
+    const top = this.pre.scrollTop;
+    this.#rerender();
+    this.pre.scrollTop = top;
   }
 
   setText(text) {
@@ -352,6 +407,7 @@ export class LogView {
   clear() {
     this.#raw = '';
     this.#expanded.clear();
+    this.#userToggledSteps.clear();
     this.#rerender();
   }
 
@@ -380,10 +436,39 @@ export class LogView {
   }
 
   #classify(msg) {
-    for (const [re, cls] of this.#rules) {
-      if (re.test(msg)) return cls;
+    return classifyLogLine(msg, this.#customRules);
+  }
+
+  #renderLineRow(raw, idx, { journalRe, lastDayRef }) {
+    const jm = journalRe.exec(raw);
+    const day = jm ? jm[1] : '';
+    const tm = jm ? jm[2] : '';
+    const msg = jm ? jm[3] : raw;
+
+    const nodes = [];
+    if (day && day !== lastDayRef.val) {
+      lastDayRef.val = day;
+      nodes.push(h('div', { class: 'sep' }, `── ${day} ──`));
     }
-    return '';
+
+    const cls = this.#classify(msg);
+    const row = h('div', { class: `lrow ${cls}` });
+    if (tm) row.append(h('span', { class: 'tm' }, `${tm} `));
+
+    const subLines = msg.includes('\\n') ? msg.replace(/\\n/g, '\n').replace(/\\t/g, '\t').split('\n') : null;
+    if (subLines && cls !== 'bad' && subLines.length > this.#foldLines) {
+      const key = `${idx}:${msg.slice(0, 48)}`;
+      const opened = this.#expanded.has(key);
+      const shown = opened ? subLines : subLines.slice(0, this.#foldShow);
+      row.append(
+        document.createTextNode(`${shown.join('\n')}\n`),
+        h('span', { class: 'more', 'data-fold-key': key }, opened ? t('collapse') : t('expandMore', subLines.length - this.#foldShow)),
+      );
+    } else {
+      row.append(document.createTextNode(subLines ? subLines.join('\n') : msg));
+    }
+    nodes.push(row);
+    return { nodes, isBad: cls === 'bad' };
   }
 
   jumpToError() {
@@ -404,14 +489,120 @@ export class LogView {
     if (!this.#raw) {
       this.matchInfo.textContent = '';
       this.errBtn.hidden = true;
+      this.foldAllBtn.hidden = true;
       this.pre.replaceChildren(h('span', { class: 'dim' }, t('noLog')));
       return;
     }
+
+    const journalRe = /^(\w{3} +\d+) (\d\d:\d\d:\d\d) \S+ \S+?: (.*)$/u;
+    const lastDayRef = { val: '' };
     const frag = document.createDocumentFragment();
+
+    const analysis = this.#mode === 'steps' ? analyzeRunLog(this.#raw, this.#steps, this.#customRules) : null;
+    const useAccordion = Boolean(analysis && analysis.sections.length > 0);
+    this.foldAllBtn.hidden = !useAccordion;
+
+    if (useAccordion) {
+      let totalLines = analysis.preamble.length;
+      let matchedTotal = 0;
+      let anyBad = false;
+      let anyClosed = false;
+
+      for (let i = 0; i < analysis.preamble.length; i++) {
+        const raw = analysis.preamble[i];
+        if (this.#filterText && !raw.toLowerCase().includes(this.#filterText)) continue;
+        matchedTotal += 1;
+        const { nodes, isBad } = this.#renderLineRow(raw, `p-${i}`, { journalRe, lastDayRef });
+        if (isBad) anyBad = true;
+        frag.append(...nodes);
+      }
+
+      for (const sec of analysis.sections) {
+        totalLines += sec.lines.length;
+        const step = sec.step ?? this.#steps[sec.index] ?? null;
+        const status = step?.status ?? 'pending';
+        const filteredLines = this.#filterText
+          ? sec.lines.filter((l) => l.toLowerCase().includes(this.#filterText))
+          : sec.lines;
+        matchedTotal += filteredLines.length;
+        if (this.#filterText && filteredLines.length === 0) continue;
+
+        const isOpen = this.#filterText
+          ? true
+          : this.#userToggledSteps.has(sec.index)
+            ? this.#userToggledSteps.get(sec.index)
+            : status === 'running' || status === 'failed' || sec.errors > 0;
+        if (!isOpen) anyClosed = true;
+
+        const dotCls =
+          status === 'success'
+            ? 'ok'
+            : status === 'failed'
+              ? 'bad'
+              : status === 'running'
+                ? 'warn pulse'
+                : 'muted';
+
+        const end = step?.finishedAt ? new Date(step.finishedAt).getTime() : Date.now();
+        const ms = step?.startedAt ? end - new Date(step.startedAt).getTime() : null;
+        const key = step?.key ?? step?.name ?? sec.name;
+        const expMs = this.#expectedByStep[key];
+        const durText =
+          status === 'running' && ms != null
+            ? expMs
+              ? `${duration(ms)} / ~${fmtSec(expMs / 1000)}`
+              : duration(ms)
+            : ms != null && (status === 'success' || status === 'failed')
+              ? duration(ms)
+              : t(status);
+
+        const label = step ? stepName(step) : sec.name;
+        const head = h(
+          'button',
+          {
+            type: 'button',
+            class: `log-step-head ${status}`,
+            'data-step-toggle': String(sec.index),
+            'data-step-open': isOpen ? '1' : '0',
+          },
+          h('span', { class: 'log-step-chev' }, isOpen ? '▾' : '▸'),
+          h('i', { class: `dot ${dotCls}` }),
+          h('span', { class: 'log-step-title' }, `${sec.stepNum}. ${label}`),
+          sec.digest ? h('span', { class: 'log-step-digest' }, sec.digest) : null,
+          sec.warnings > 0 ? h('span', { class: 'log-step-warn' }, `⚠ ${t('warningsCount', sec.warnings)}`) : null,
+          sec.errors > 0 ? h('span', { class: 'log-step-err' }, `✕ ${sec.errors}`) : null,
+          h('span', { class: 'log-step-meta' }, `${t('linesCount', sec.lineCount)} · ${durText}`),
+        );
+
+        const sectionEl = h('div', { class: `log-step ${status}${isOpen ? ' open' : ''}`, 'data-step-idx': String(sec.index) }, head);
+
+        if (isOpen) {
+          const bodyEl = h('div', { class: 'log-step-body' });
+          for (let li = 0; li < filteredLines.length; li++) {
+            const { nodes, isBad } = this.#renderLineRow(filteredLines[li], `${sec.index}-${li}`, { journalRe, lastDayRef });
+            if (isBad) anyBad = true;
+            bodyEl.append(...nodes);
+          }
+          sectionEl.append(bodyEl);
+        } else if (sec.errors > 0) {
+          anyBad = true;
+        }
+        frag.append(sectionEl);
+      }
+
+      this.foldAllBtn.textContent = anyClosed ? t('expandAll') : t('collapseAll');
+      this.matchInfo.textContent = this.#filterText ? `${matchedTotal}/${totalLines}` : '';
+      this.errBtn.hidden = !anyBad;
+      this.pre.replaceChildren(frag);
+      requestAnimationFrame(() => {
+        if (this.#stick) this.scrollToBottom();
+        else this.downBtn.hidden = this.#atBottom();
+      });
+      return;
+    }
+
     const lines = this.#raw.split('\n');
     if (lines[lines.length - 1] === '') lines.pop();
-    const journalRe = /^(\w{3} +\d+) (\d\d:\d\d:\d\d) \S+ \S+?: (.*)$/u;
-    let lastDay = '';
     let matched = 0;
     let hasBad = false;
 
@@ -422,16 +613,14 @@ export class LogView {
 
       const jm = journalRe.exec(raw);
       const day = jm ? jm[1] : '';
-      const tm = jm ? jm[2] : '';
       const msg = jm ? jm[3] : raw;
-
-      if (day && day !== lastDay) {
-        lastDay = day;
-        frag.append(h('div', { class: 'sep' }, `── ${day} ──`));
-      }
 
       const banner = /^##deployed step (\d+): (.*)$/u.exec(msg);
       if (banner) {
+        if (day && day !== lastDayRef.val) {
+          lastDayRef.val = day;
+          frag.append(h('div', { class: 'sep' }, `── ${day} ──`));
+        }
         const step = this.#steps[Number(banner[1]) - 1];
         const label = step ? stepName(step) : banner[2];
         const runningSuffix =
@@ -442,25 +631,9 @@ export class LogView {
         continue;
       }
 
-      const cls = this.#classify(msg);
-      if (cls === 'bad') hasBad = true;
-      const row = h('div', { class: `lrow ${cls}` });
-      if (tm) row.append(h('span', { class: 'tm' }, `${tm} `));
-
-      // Fold multi-line encoded output or very long lines when not marked bad
-      const subLines = msg.includes('\\n') ? msg.replace(/\\n/g, '\n').replace(/\\t/g, '\t').split('\n') : null;
-      if (subLines && cls !== 'bad' && subLines.length > this.#foldLines) {
-        const key = `${idx}:${msg.slice(0, 48)}`;
-        const opened = this.#expanded.has(key);
-        const shown = opened ? subLines : subLines.slice(0, this.#foldShow);
-        row.append(
-          document.createTextNode(`${shown.join('\n')}\n`),
-          h('span', { class: 'more', 'data-fold-key': key }, opened ? t('collapse') : t('expandMore', subLines.length - this.#foldShow)),
-        );
-      } else {
-        row.append(document.createTextNode(subLines ? subLines.join('\n') : msg));
-      }
-      frag.append(row);
+      const { nodes, isBad } = this.#renderLineRow(raw, idx, { journalRe, lastDayRef });
+      if (isBad) hasBad = true;
+      frag.append(...nodes);
     }
 
     this.matchInfo.textContent = this.#filterText ? `${matched}/${lines.length}` : '';
@@ -543,4 +716,179 @@ export function releasesTable(releases, { onRollback, busy }) {
     ),
   );
   return h('div', { class: 'table-wrap' }, h('table', null, h('tbody', null, rows)));
+}
+
+export function deployProgressCard(run, timings, { now = Date.now() } = {}) {
+  if (!run) return null;
+  const prog = computeRunProgress(run, timings, now);
+  const dt = computeDowntimeMs(run, now);
+  const activeStepObj = prog.activeStepIndex >= 0 ? run.steps[prog.activeStepIndex] : null;
+  const activeLabel = activeStepObj ? stepName(activeStepObj) : t(run.status);
+
+  const stepText =
+    prog.activeStepIndex >= 0
+      ? t('stepProgress', prog.activeStepIndex + 1, run.steps.length, activeLabel)
+      : t(run.status);
+
+  const etaText = prog.etaMs != null ? t('etaRemaining', fmtSec(prog.etaMs / 1000)) : null;
+
+  return h(
+    'div',
+    { class: 'deploy-progress' },
+    h(
+      'div',
+      { class: 'deploy-progress-head' },
+      h(
+        'div',
+        { class: 'deploy-progress-title' },
+        h('i', { class: 'dot warn pulse' }),
+        h('strong', null, stepText),
+        run.sha ? shaLink(run.sha, null) : null,
+        run.subject ? h('span', { class: 'muted small' }, run.subject) : null,
+      ),
+      h(
+        'div',
+        { class: 'deploy-progress-meta' },
+        dt
+          ? h('span', { class: `summary-chip ${dt.live ? 'warn' : ''}` }, `${dt.live ? t('downtimeOngoing') : t('downtimeLabel')}: ${fmtSec(dt.ms / 1000)}`)
+          : null,
+        h('span', { class: 'summary-chip' }, fmtSec(prog.elapsedMs / 1000)),
+        etaText ? h('span', { class: 'summary-chip accent' }, etaText) : null,
+        h('span', { class: 'deploy-progress-pct' }, `${prog.pct}%`),
+      ),
+    ),
+    h('div', { class: 'deploy-progress-track' }, h('div', { class: 'deploy-progress-bar', style: `width: ${prog.pct}%` })),
+  );
+}
+
+export function deploySummaryCard(run, analysis, { onRetry, onRetryFromStep, onShowDiff, onJumpToError } = {}) {
+  if (!run) return null;
+  const totalMs = run.startedAt && run.finishedAt ? new Date(run.finishedAt) - new Date(run.startedAt) : null;
+  const dt = computeDowntimeMs(run);
+  const steps = run.steps ?? [];
+  const okCount = steps.filter((s) => s.status === 'success').length;
+  const skippedCount = steps.filter((s) => s.status === 'skipped').length;
+  const failedIdx = steps.findIndex((s) => s.status === 'failed');
+  const failedStep = failedIdx >= 0 ? steps[failedIdx] : null;
+  const warnings = analysis?.totalWarnings ?? 0;
+  const migrations = analysis?.migrations ?? [];
+  const diffCount = run.diff?.count ?? 0;
+
+  const chips = [];
+  if (totalMs != null) chips.push(h('span', { class: 'summary-chip' }, icon('clock', 'ico-sm'), duration(totalMs)));
+  if (dt) chips.push(h('span', { class: 'summary-chip' }, `${t('downtimeLabel')}: ${fmtSec(dt.ms / 1000)}`));
+  chips.push(h('span', { class: `summary-chip ${failedIdx >= 0 ? 'bad' : 'ok'}` }, t('stepsPassed', okCount, steps.length)));
+  if (skippedCount > 0) chips.push(h('span', { class: 'summary-chip' }, t('stepsSkipped', skippedCount)));
+  if (warnings > 0) chips.push(h('span', { class: 'summary-chip warn' }, `⚠ ${t('warningsCount', warnings)}`));
+  if (migrations.length > 0) {
+    chips.push(h('span', { class: 'summary-chip ok', title: migrations.join('\n') }, `${t('migrationsApplied', migrations.length)}: ${migrations[0]}${migrations.length > 1 ? ` +${migrations.length - 1}` : ''}`));
+  }
+  if (diffCount > 0 && onShowDiff) {
+    chips.push(
+      h(
+        'button',
+        { type: 'button', class: 'summary-chip clickable', onclick: onShowDiff },
+        icon('gitCommit', 'ico-sm'),
+        `${diffCount} ${t('showDiff')}`,
+      ),
+    );
+  }
+
+  const actions = [];
+  if (run.status === 'failed' || run.status === 'cancelled') {
+    if (analysis?.totalErrors > 0 && onJumpToError) {
+      actions.push(h('button', { type: 'button', class: 'btn ghost', onclick: onJumpToError }, icon('alertTriangle', 'ico-sm'), t('jumpToError')));
+    }
+    if (onRetry) {
+      actions.push(h('button', { type: 'button', class: 'btn primary', onclick: onRetry }, icon('refresh', 'ico-sm'), t('retryDeploy')));
+    }
+    if (failedStep && failedIdx > 0 && onRetryFromStep) {
+      actions.push(
+        h(
+          'button',
+          { type: 'button', class: 'btn', onclick: () => onRetryFromStep(failedIdx, failedStep) },
+          icon('play', 'ico-sm'),
+          t('retryFromStep', stepName(failedStep)),
+        ),
+      );
+    }
+  }
+
+  return h(
+    'div',
+    { class: `deploy-summary ${run.status}` },
+    h(
+      'div',
+      { class: 'deploy-summary-top' },
+      h(
+        'div',
+        { class: 'deploy-summary-title' },
+        pill(run.status),
+        run.sha ? shaLink(run.sha, null) : null,
+        run.subject ? h('strong', null, run.subject) : null,
+        run.author ? h('span', { class: 'muted small' }, `${t('by')} ${run.author}`) : null,
+      ),
+      actions.length ? h('div', { class: 'deploy-summary-actions' }, ...actions) : null,
+    ),
+    run.note ? h('div', { class: 'deploy-summary-note bad' }, run.note) : null,
+    h('div', { class: 'deploy-summary-chips' }, ...chips),
+  );
+}
+
+export function pendingChangesBanner(pending, { busy = false, onDeploy, onCustomDeploy } = {}) {
+  if (!pending?.ahead) return null;
+  const commits = pending.commits ?? [];
+  const count = pending.count || commits.length || 1;
+  const shown = commits.slice(0, 5);
+  const rest = Math.max(0, count - shown.length);
+
+  return h(
+    'div',
+    { class: 'pending-banner' },
+    h(
+      'div',
+      { class: 'pending-head' },
+      h(
+        'div',
+        { class: 'pending-title' },
+        h('i', { class: 'dot ok pulse' }),
+        h('strong', null, t('pendingTitle', count)),
+        pending.files > 0
+          ? h(
+              'span',
+              { class: 'diff-stats' },
+              h('span', { class: 'muted' }, `${pending.files} files`),
+              h('span', { class: 'ok' }, `+${pending.ins || 0}`),
+              h('span', { class: 'bad' }, `-${pending.del || 0}`),
+            )
+          : null,
+      ),
+      h(
+        'div',
+        { class: 'pending-actions' },
+        onCustomDeploy
+          ? h('button', { type: 'button', class: 'btn', disabled: busy, onclick: onCustomDeploy }, icon('sliders', 'ico-sm'), t('customDeploy'))
+          : null,
+        onDeploy
+          ? h('button', { type: 'button', class: 'btn primary', disabled: busy, onclick: onDeploy }, icon('play', 'ico-sm'), t('deployNow'))
+          : null,
+      ),
+    ),
+    shown.length
+      ? h(
+          'div',
+          { class: 'pending-commits' },
+          ...shown.map((c) =>
+            h(
+              'div',
+              { class: 'diff-row' },
+              h('span', { class: 'sha' }, c.h),
+              h('span', { class: 'muted' }, c.author),
+              h('span', null, c.subject),
+            ),
+          ),
+          rest > 0 ? h('div', { class: 'muted small' }, t('pendingMore', rest)) : null,
+        )
+      : null,
+  );
 }

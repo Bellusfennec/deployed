@@ -113,6 +113,22 @@ export class Run {
     await this.persist();
   }
 
+  async stepSkipped(index, reason = null) {
+    const step = this.data.steps[index];
+    const now = new Date().toISOString();
+    this.#writer.flush();
+    step.logStart = this.#writer.bytes;
+    step.status = 'skipped';
+    step.startedAt = now;
+    this.banner(index);
+    this.log(`skipped${reason ? `: ${reason}` : ''}`);
+    this.#writer.flush();
+    step.logEnd = this.#writer.bytes;
+    step.finishedAt = now;
+    step.exitCode = null;
+    await this.persist();
+  }
+
   async finish(status, note = null) {
     for (const step of this.data.steps) {
       if (step.status === 'pending' || step.status === 'running') step.status = 'skipped';

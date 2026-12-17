@@ -186,6 +186,27 @@ export async function syncWorkdir(project, sha) {
   return target;
 }
 
+/**
+ * Read-only preview of pending commits between `fromSha` and `toSha` without touching any working tree.
+ * Never throws: returns null on failure.
+ */
+export async function previewPending(project, { mirrorDir, fromSha, toSha }) {
+  if (!fromSha || !toSha || fromSha === toSha) return null;
+  try {
+    if (project.strategy === 'command' && project.workdir && (await exists(join(project.workdir, '.git')))) {
+      await git(project, ['fetch', '--quiet', 'origin', project.branch], { cwd: project.workdir, timeoutMs: 30_000 });
+      return await commitRangeStats(project, join(project.workdir, '.git'), fromSha, toSha);
+    }
+    if (project.strategy === 'releases' && mirrorDir && (await exists(join(mirrorDir, 'HEAD')))) {
+      await updateMirror(project, mirrorDir);
+      return await commitRangeStats(project, mirrorDir, fromSha, toSha);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /** A link to the commit page for the common hosts; null when the host is not recognised. */
 export function commitUrl(repo, sha) {
   const m = /^(?:https?:\/\/(?:[^@/]+@)?|git@|ssh:\/\/git@)([^/:]+)[/:](.+?)(?:\.git)?\/?$/u.exec(repo);

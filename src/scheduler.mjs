@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
-import { buildEnv, execute } from './pipeline.mjs';
-import { commitUrl, remoteHead } from './git.mjs';
+import { buildEnv, execute, planSteps } from './pipeline.mjs';
+import { commitUrl, previewPending, remoteHead } from './git.mjs';
 import { makeRedactor } from './redact.mjs';
 import { currentRelease, exists, releaseDir } from './release-fs.mjs';
 import { Run } from './run.mjs';
@@ -16,6 +16,7 @@ export class Scheduler {
   #queue = [];
   #running = new Map();
   #checks = new Map();
+  #pendingCache = new Map();
   #stopped = false;
 
   constructor({ config, store, bus = new EventEmitter(), log = () => {} }) {
@@ -206,6 +207,8 @@ export class Scheduler {
         signal: controller.signal,
         env,
         previousSha: state.deployed?.sha ?? null,
+        skipSteps: request.skipSteps ?? [],
+        fromStep: request.fromStep ?? 0,
       });
     }
     await this.#record(project, run.data, state);
@@ -235,11 +238,43 @@ export class Scheduler {
   }
 
   /** "Deploy now": the latest commit of the branch, whatever the hold on it. */
-  deploy(id) {
+  deploy(id, { skipSteps = [], fromStep = 0 } = {}) {
     const project = this.project(id);
-    if (!this.#enqueue(project, { kind: 'deploy', trigger: 'manual' })) {
+    if (!this.#enqueue(project, { kind: 'deploy', trigger: 'manual', skipSteps, fromStep })) {
       throw new Conflict('a deploy is already waiting');
     }
+  }
+
+  /** Preview commits waiting to be deployed compared to the currently deployed SHA. */
+  async pending(id) {
+    const project = this.project(id);
+    const state = await this.store.readState(id);
+    const fromSha = state.deployed?.sha ?? null;
+    const toSha = state.remote ?? null;
+    if (!fromSha || !toSha || fromSha === toSha) {
+      return { ahead: false, fromSha, toSha };
+    }
+    const cacheKey = `${id}:${fromSha}:${toSha}`;
+    if (this.#pendingCache.has(cacheKey)) {
+      return this.#pendingCache.get(cacheKey);
+    }
+    const diff = await previewPending(project, {
+      mirrorDir: this.store.mirrorDir(id),
+      fromSha,
+      toSha,
+    });
+    const result = {
+      ahead: true,
+      fromSha,
+      toSha,
+      ...(diff ?? { count: 1, commits: [], files: 0, ins: 0, del: 0 }),
+    };
+    this.#pendingCache.set(cacheKey, result);
+    if (this.#pendingCache.size > 50) {
+      const firstKey = this.#pendingCache.keys().next().value;
+      this.#pendingCache.delete(firstKey);
+    }
+    return result;
   }
 
   async rollback(id, releaseId) {
@@ -321,6 +356,7 @@ export class Scheduler {
       holdSha: state.holdSha ?? null,
       check: check ? { at: check.at ?? null, ok: check.ok ?? null, error: check.error ?? null } : null,
       pollSeconds: project.pollSeconds,
+      plannedSteps: planSteps(project, 'deploy'),
       lastRun: last ?? null,
     };
   }

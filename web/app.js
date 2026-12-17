@@ -1,14 +1,18 @@
 import { renderCharts, whoLineEl } from './charts.js';
 import { fmtDateTime, fmtNowTime, fmtSec, getLang, getTimezone, setLang, setTimezone, t } from './i18n.js';
 import { icon } from './icons.js';
+import { analyzeRunLog, computeRunProgress } from './log-analysis.js';
 import { createConnHud, createWowStage, renderMonitor } from './monitor.js';
 import {
   commitDiffCard,
   confirmButton,
+  deployProgressCard,
+  deploySummaryCard,
   h,
   helpTip,
   historyTable,
   LogView,
+  pendingChangesBanner,
   pipelineView,
   projectState,
   releasesTable,
@@ -739,6 +743,8 @@ function deployView(projectId, routeRunId, hdr) {
   const navLinks = h('div', { class: 'nav-links' });
   const navActions = h('div', { class: 'nav-actions' });
   const subnav = h('nav', { class: 'subnav' }, navLinks, navActions);
+  const pendingSlot = h('div');
+  const summarySlot = h('div');
   const pipeSlot = h('div');
 
   const drawerTitleEl = h('strong', { class: 'drawer-title' });
@@ -844,13 +850,14 @@ function deployView(projectId, routeRunId, hdr) {
   drawerCloseBtn.onclick = () => closeDrawer();
 
   const connHud = createConnHud({ hint: t('connDeployHint'), onRetry: () => retryNow() });
-  const root = h('main', null, errBanner, connHud.el, subnav, pipeSlot, drawer, drawerSplitter, grid);
+  const root = h('main', null, errBanner, connHud.el, subnav, pendingSlot, summarySlot, pipeSlot, drawer, drawerSplitter, grid);
 
   let latest = null;
   let latestLogs = [];
   let latestTimings = [];
   let shownRunId = null;
   let shownRun = null;
+  let shownLogText = '';
   let activeStepIdx = null;
   let stream = null;
   let drawerMode = null;
@@ -1071,12 +1078,94 @@ function deployView(projectId, routeRunId, hdr) {
     errBanner.hidden = false;
   }
 
+  function renderSummary(run) {
+    if (!run) {
+      summarySlot.replaceChildren();
+      return;
+    }
+    const finished = ['success', 'failed', 'cancelled'].includes(run.status);
+    if (!finished) {
+      summarySlot.replaceChildren(deployProgressCard(run, latestTimings) || '');
+      return;
+    }
+    const analysis = analyzeRunLog(shownLogText, run.steps);
+    summarySlot.replaceChildren(
+      deploySummaryCard(run, analysis, {
+        onRetry: () => {
+          routeRunId = null;
+          act(`projects/${projectId}/deploy`, {}, t('deployStarted'));
+        },
+        onRetryFromStep: (idx) => {
+          routeRunId = null;
+          act(`projects/${projectId}/deploy`, { fromStep: idx }, t('deployStarted'));
+        },
+        onShowDiff: run.diff
+          ? () => toggleDrawer('diff', async () => drawerBody.replaceChildren(commitDiffCard(run.diff)), { title: run.sha?.slice(0, 7) || t('commit') })
+          : null,
+        onJumpToError: () => logView.jumpToError(),
+      }) || '',
+    );
+  }
+
+  function openCustomDeployDrawer() {
+    const steps = latest?.plannedSteps ?? [];
+    toggleDrawer(
+      'custom-deploy',
+      async () => {
+        const skipped = new Set();
+        const rows = steps.map((s, idx) => {
+          const isBuiltin = Boolean(s.key);
+          const cb = h('input', {
+            type: 'checkbox',
+            checked: true,
+            disabled: isBuiltin && s.key !== 'health',
+            onchange: () => {
+              if (cb.checked) skipped.delete(s.name);
+              else skipped.add(s.name);
+            },
+          });
+          return h(
+            'label',
+            { class: `step-pick-row${isBuiltin && s.key !== 'health' ? ' builtin' : ''}` },
+            cb,
+            h('span', { class: 'step-pick-num' }, `${idx + 1}.`),
+            h('span', { class: 'step-pick-name' }, stepName(s)),
+            isBuiltin ? h('span', { class: 'muted small' }, t('builtinStepHint')) : null,
+          );
+        });
+        const runBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn primary',
+            onclick: async () => {
+              closeDrawer();
+              routeRunId = null;
+              await act(`projects/${projectId}/deploy`, { skipSteps: [...skipped] }, t('deployStarted'));
+            },
+          },
+          icon('play', 'ico-sm'),
+          t('runSelectedSteps'),
+        );
+        drawerBody.replaceChildren(
+          h('div', { class: 'step-picker' }, ...rows),
+          h('div', { class: 'nav-actions', style: 'margin-top: 10px;' }, runBtn),
+        );
+      },
+      { title: t('customDeployTitle') },
+    );
+  }
+
   function drawPipeline(run) {
     pipeSlot.replaceChildren(
       pipelineView(run, {
         projectId,
         activeStep: activeStepIdx,
         onSelectStep: (idx, s) => {
+          if (logView.getMode() === 'steps') {
+            logView.focusStep(idx);
+            return;
+          }
           toggleDrawer(
             `step-${idx}`,
             async () => {
@@ -1112,6 +1201,7 @@ function deployView(projectId, routeRunId, hdr) {
     if (!runId || runId === shownRunId) return;
     shownRunId = runId;
     activeStepIdx = null;
+    shownLogText = '';
     closeStream();
     logView.clear();
 
@@ -1120,23 +1210,31 @@ function deployView(projectId, routeRunId, hdr) {
       shownRun = run;
       logView.setSteps(run.steps);
       drawPipeline(run);
+      renderSummary(run);
       const finished = ['success', 'failed', 'cancelled'].includes(run.status);
       setTabStatus(run.status, latest?.name || projectId);
       updatePermBanner(run, latest);
       if (finished) {
         const { text } = await api(`projects/${projectId}/runs/${runId}/log`);
-        logView.setText(text);
+        shownLogText = text || '';
+        logView.setText(shownLogText);
         logView.setLive('');
+        renderSummary(run);
       } else {
         stream = new EventSource(`api/projects/${projectId}/runs/${runId}/stream`);
         stream.addEventListener('open', () => logView.setLive(t('live')));
         stream.addEventListener('error', () => !destroyed && logView.setLive(t('reconnecting')));
-        stream.addEventListener('log', (e) => logView.append(JSON.parse(e.data).text));
+        stream.addEventListener('log', (e) => {
+          const chunk = JSON.parse(e.data).text;
+          shownLogText += chunk;
+          logView.append(chunk);
+        });
         stream.addEventListener('run', (e) => {
           const r = JSON.parse(e.data);
           shownRun = r;
           logView.setSteps(r.steps);
           drawPipeline(r);
+          renderSummary(r);
           setTabStatus(r.status, latest?.name || projectId);
           updatePermBanner(r, latest);
           if (['success', 'failed', 'cancelled'].includes(r.status)) {
@@ -1224,6 +1322,9 @@ function deployView(projectId, routeRunId, hdr) {
   async function loadCharts() {
     try {
       latestTimings = await api(`projects/${projectId}/timings`);
+      const { expectedByStep } = computeRunProgress(shownRun, latestTimings);
+      logView.setExpectedTimings(expectedByStep);
+      if (shownRun) renderSummary(shownRun);
       renderCharts(chartsEl, latestTimings, {
         onSelectRun: (runId, sha) => {
           routeRunId = runId;
@@ -1263,6 +1364,29 @@ function deployView(projectId, routeRunId, hdr) {
       await attachRun(targetRunId);
       renderSubnavLinks(p, logsList);
 
+      if (!busy && p.remote && p.deployed?.sha && p.remote !== p.deployed.sha) {
+        api(`projects/${projectId}/pending`)
+          .then((pend) => {
+            if (!destroyed) {
+              pendingSlot.replaceChildren(
+                pendingChangesBanner(pend, {
+                  busy,
+                  onDeploy: () => {
+                    routeRunId = null;
+                    act(`projects/${projectId}/deploy`, {}, t('deployStarted'));
+                  },
+                  onCustomDeploy: openCustomDeployDrawer,
+                }) || '',
+              );
+            }
+          })
+          .catch(() => {
+            if (!destroyed) pendingSlot.replaceChildren();
+          });
+      } else {
+        pendingSlot.replaceChildren();
+      }
+
       const deployBtn = h(
         'button',
         {
@@ -1271,12 +1395,26 @@ function deployView(projectId, routeRunId, hdr) {
           disabled: busy,
           onclick: () => {
             routeRunId = null;
-            act(`projects/${projectId}/deploy`, undefined, t('deployStarted'));
+            act(`projects/${projectId}/deploy`, {}, t('deployStarted'));
           },
         },
         icon('play', 'ico-sm'),
         t('deployNow'),
       );
+      const customDeployBtn =
+        !busy && (p.plannedSteps?.length ?? 0) > 1
+          ? h(
+              'button',
+              {
+                class: 'btn',
+                type: 'button',
+                title: t('customDeploy'),
+                onclick: openCustomDeployDrawer,
+              },
+              icon('sliders', 'ico-sm'),
+              t('customDeploy'),
+            )
+          : null;
       const cancelBtn = busy
         ? h('button', { class: 'btn danger', type: 'button', onclick: () => act(`projects/${projectId}/cancel`, undefined, t('deployCancelled')) }, icon('square', 'ico-sm'), t('cancel'))
         : null;
@@ -1370,7 +1508,7 @@ function deployView(projectId, routeRunId, hdr) {
         t('doctorBtn'),
       );
 
-      navActions.replaceChildren(...[deployBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn, doctorBtn].filter(Boolean));
+      navActions.replaceChildren(...[deployBtn, customDeployBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn, doctorBtn].filter(Boolean));
       updatePermBanner(shownRun, p);
     } catch (err) {
       if (err instanceof AuthError) return route();
@@ -1399,7 +1537,10 @@ function deployView(projectId, routeRunId, hdr) {
   loadCharts();
   const chartsTimer = setInterval(loadCharts, 15000);
   stepTick = setInterval(() => {
-    if (latest?.busy !== 'idle' && shownRun) drawPipeline(shownRun);
+    if (latest?.busy !== 'idle' && shownRun) {
+      drawPipeline(shownRun);
+      renderSummary(shownRun);
+    }
   }, 1000);
 
   return {

@@ -1556,3 +1556,217 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   .wow-radar { width: 136px; height: 136px; }
   .wow-stage.is-compact .wow-radar { width: 44px; height: 44px; }
 }
+
+/* Deploy Progress, Summary, Pending Commits & Accordion Log */
+.lrow.warn {
+  color: var(--warn);
+  background: rgba(210, 153, 34, .06);
+}
+.lrow.dim {
+  color: var(--dim);
+  opacity: .75;
+}
+
+.log-mode {
+  margin-right: 4px;
+}
+
+.log-step {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin-bottom: 6px;
+  background: var(--bg2, var(--bg));
+  overflow: hidden;
+}
+.log-step.failed {
+  border-color: rgba(248, 81, 73, .45);
+}
+.log-step.running {
+  border-color: rgba(88, 166, 255, .45);
+}
+.log-step-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: transparent;
+  border: 0;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.log-step-head:hover {
+  background: rgba(128, 128, 128, .08);
+}
+.log-step-chev {
+  color: var(--dim);
+  width: 12px;
+  flex-shrink: 0;
+}
+.log-step-title {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.log-step-digest {
+  color: var(--dim);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.log-step-warn {
+  color: var(--warn);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(210, 153, 34, .12);
+  white-space: nowrap;
+}
+.log-step-err {
+  color: var(--bad);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(248, 81, 73, .14);
+  white-space: nowrap;
+}
+.log-step-meta {
+  color: var(--dim);
+  font-size: 11px;
+  white-space: nowrap;
+  margin-left: auto;
+}
+.log-step-body {
+  border-top: 1px solid var(--line);
+  padding: 6px 10px;
+  background: var(--bg);
+}
+
+.deploy-progress,
+.deploy-summary,
+.pending-banner {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  background: var(--bg2, var(--bg));
+}
+.deploy-summary.failed {
+  border-color: rgba(248, 81, 73, .45);
+}
+.deploy-summary.success {
+  border-color: rgba(63, 185, 80, .35);
+}
+.pending-banner {
+  border-color: rgba(88, 166, 255, .4);
+}
+.deploy-progress-head,
+.deploy-summary-top,
+.pending-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.deploy-progress-title,
+.deploy-summary-title,
+.pending-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.deploy-progress-meta,
+.deploy-summary-actions,
+.pending-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.deploy-progress-pct {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.deploy-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, .18);
+  overflow: hidden;
+  margin-top: 8px;
+}
+.deploy-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--acc);
+  transition: width .4s ease;
+}
+.deploy-summary-note {
+  margin-top: 6px;
+  font-size: 12px;
+}
+.deploy-summary-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--fg);
+  background: var(--bg);
+}
+.summary-chip.ok { border-color: rgba(63, 185, 80, .4); color: var(--ok); }
+.summary-chip.warn { border-color: rgba(210, 153, 34, .45); color: var(--warn); }
+.summary-chip.bad { border-color: rgba(248, 81, 73, .45); color: var(--bad); }
+.summary-chip.accent { border-color: rgba(88, 166, 255, .45); color: var(--acc); }
+.summary-chip.clickable { cursor: pointer; }
+.summary-chip.clickable:hover { border-color: var(--acc); }
+
+.pending-commits {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.step-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.step-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.step-pick-row.builtin {
+  opacity: .72;
+  cursor: default;
+}
+.step-pick-num {
+  color: var(--dim);
+  min-width: 22px;
+}
+.step-pick-name {
+  font-weight: 500;
+  flex: 1;
+}
