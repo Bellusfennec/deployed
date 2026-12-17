@@ -777,6 +777,7 @@ function deployView(projectId, routeRunId, hdr) {
     logRules: meta?.ui?.logRules,
     foldLines: meta?.ui?.foldLines,
     foldShow: meta?.ui?.foldShow,
+    onModeChange: () => syncPipeVisibility(),
     onToggleExpand: () => {
       logExpanded = !logExpanded;
       logView.setExpanded(logExpanded);
@@ -815,7 +816,8 @@ function deployView(projectId, routeRunId, hdr) {
     chartsSplitter.hidden = !chartsDetails.open;
   });
 
-  grid.append(logView.el, chartsSplitter, chartsDetails);
+  const deployMain = h('div', { class: 'deploy-main' }, pendingSlot, summarySlot, pipeSlot, logView.el);
+  grid.append(deployMain, chartsSplitter, chartsDetails);
 
   let drawerExpanded = false;
   const drawerSplitter = makeSplitter({
@@ -850,7 +852,7 @@ function deployView(projectId, routeRunId, hdr) {
   drawerCloseBtn.onclick = () => closeDrawer();
 
   const connHud = createConnHud({ hint: t('connDeployHint'), onRetry: () => retryNow() });
-  const root = h('main', null, errBanner, connHud.el, subnav, pendingSlot, summarySlot, pipeSlot, drawer, drawerSplitter, grid);
+  const root = h('main', null, errBanner, connHud.el, subnav, drawer, drawerSplitter, grid);
 
   let latest = null;
   let latestLogs = [];
@@ -1107,7 +1109,12 @@ function deployView(projectId, routeRunId, hdr) {
     );
   }
 
+  function syncPipeVisibility() {
+    pipeSlot.hidden = logView.getMode() === 'steps' && Boolean(shownRun?.steps?.length);
+  }
+
   function drawPipeline(run) {
+    syncPipeVisibility();
     pipeSlot.replaceChildren(
       pipelineView(run, {
         projectId,
@@ -1159,6 +1166,7 @@ function deployView(projectId, routeRunId, hdr) {
     try {
       const run = await api(`projects/${projectId}/runs/${runId}`);
       shownRun = run;
+      logView.setRunContext({ projectId, runId: run.id });
       logView.setSteps(run.steps);
       drawPipeline(run);
       renderSummary(run);
@@ -1223,21 +1231,9 @@ function deployView(projectId, routeRunId, hdr) {
       }
       items.push(h('span', { class: 'branch-chip' }, h('i', { class: `dot ${brCls}` }), icon('gitBranch', 'ico-sm'), brText));
     }
-    if (L) {
-      const st = L.ok ? 'ok' : 'bad';
-      const statusSpan = h(
-        'span',
-        { class: 'hdr-status' },
-        h('i', { class: `dot ${st}` }),
-        h('span', { class: st }, L.ok ? 'ok' : `failed: ${(L.failed || []).join(', ')}`),
-        ` ${fmtSec(L.dur?.total)} · ${L.commit || '—'} · ${L.ts ? L.ts.slice(5, 16).replace('T', ' ') : ''}`,
-      );
-      const who = whoLineEl(L, {
-        onClick: () => toggleDrawer('diff', async () => drawerBody.replaceChildren(commitDiffCard(L)), { title: L.commit || t('commit') }),
-      });
-      if (who) statusSpan.append(' · ', icon('gitCommit', 'ico-sm'), ' ', who);
-      items.push(statusSpan);
-    } else {
+    if (L?.ts) {
+      items.push(h('span', { class: 'muted small' }, L.ts.slice(5, 16).replace('T', ' ')));
+    } else if (!L) {
       items.push(h('span', { class: 'muted small' }, t('noDeploysYet')));
     }
     for (const l of logsList) {
@@ -1885,6 +1881,7 @@ function stepLogView(projectId, runId, initialStepIdx, hdr) {
     logRules: meta?.ui?.logRules,
     foldLines: meta?.ui?.foldLines,
     foldShow: meta?.ui?.foldShow,
+    onModeChange: () => syncPipeVisibility(),
     onToggleExpand: () => {
       logExpanded = !logExpanded;
       logView.setExpanded(logExpanded);
@@ -1971,6 +1968,7 @@ function unitsView(projectId, hdr, initialTarget = null) {
     logRules: meta?.ui?.logRules,
     foldLines: meta?.ui?.foldLines,
     foldShow: meta?.ui?.foldShow,
+    onModeChange: () => syncPipeVisibility(),
     onToggleExpand: () => {
       logExpanded = !logExpanded;
       logView.setExpanded(logExpanded);

@@ -363,6 +363,16 @@ g.bar-click:hover .line-hit { fill: rgba(88, 166, 255, .08); }
 .strip rect.ms-bar.warn { fill: var(--warn); }
 .strip rect.ms-bar.bad { fill: var(--bad); opacity: .9; }
 
+.deploy-main {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.deploy-main > div:empty { display: none; }
+
 /* Deploy wide grid */
 .deploy-grid {
   flex: 1;
@@ -919,7 +929,7 @@ tr.selected { background: rgba(88, 166, 255, .1); }
     grid-template-columns: minmax(0, 1fr) auto auto;
     grid-template-rows: minmax(0, 1fr);
   }
-  .deploy-grid .logbox { grid-column: 1; grid-row: 1; }
+  .deploy-grid .deploy-main { grid-column: 1; grid-row: 1; }
   .deploy-grid .splitter-vert { display: block; grid-column: 2; grid-row: 1; }
   .deploy-grid details#cd {
     grid-column: 3;
@@ -1628,6 +1638,8 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   border-color: color-mix(in srgb, var(--acc) 48%, var(--line));
 }
 .log-step-head {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   display: flex;
   align-items: center;
@@ -1640,6 +1652,34 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   font-size: 12px;
   text-align: left;
   cursor: pointer;
+}
+.log-step-row {
+  display: flex;
+  align-items: center;
+}
+.log-step-ext {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 7px;
+  color: var(--dim);
+  opacity: .65;
+  flex-shrink: 0;
+  transition: color .15s, opacity .15s;
+}
+.log-step-ext:hover {
+  color: var(--acc);
+  opacity: 1;
+  text-decoration: none;
+}
+.log-step.upcoming {
+  opacity: .55;
+}
+.log-step-head.upcoming {
+  cursor: default;
+}
+.log-step-head.upcoming:hover {
+  background: transparent;
 }
 .log-step-head:hover {
   background: color-mix(in srgb, var(--fg) 5%, transparent);
@@ -1745,10 +1785,13 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   overflow: hidden;
   margin-top: 6px;
 }
-.deploy-progress-bar {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--acc);
+.deploy-progress-svg {
+  display: block;
+  width: 100%;
+  height: 5px;
+}
+.deploy-progress-fill {
+  fill: var(--acc);
   transition: width .4s ease;
 }
 .deploy-summary-note {

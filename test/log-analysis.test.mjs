@@ -114,6 +114,18 @@ describe('computeDowntimeMs & computeRunProgress', () => {
     assert.deepEqual(dt, { ms: 30_000, live: false });
   });
 
+  it('computes downtime from restart step start to health finish', () => {
+    const run = {
+      status: 'success',
+      steps: [
+        { name: 'front build', key: null, status: 'success', startedAt: '2026-12-17T19:00:00.000Z', finishedAt: '2026-12-17T19:01:00.000Z' },
+        { name: 'restart back', key: null, status: 'success', startedAt: '2026-12-17T19:01:00.000Z', finishedAt: '2026-12-17T19:01:05.000Z' },
+        { name: 'Health check', key: 'health', status: 'success', startedAt: '2026-12-17T19:01:05.000Z', finishedAt: '2026-12-17T19:01:13.000Z' },
+      ],
+    };
+    assert.deepEqual(computeDowntimeMs(run), { ms: 13_000, live: false });
+  });
+
   it('computes progress percentage and ETA from historical timings', () => {
     const timings = [
       { ok: true, dur: { update: 2, install: 20, 'front build': 18, health: 8 } },

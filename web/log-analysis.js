@@ -237,7 +237,7 @@ export function computeDowntimeMs(run, now = Date.now()) {
   const stopStep = steps.find(
     (s) =>
       s.startedAt &&
-      (/\bstop\b/i.test(s.name || '') || s.key === 'switch' || s.key === 'restart'),
+      (/\b(?:stop|restart)\b/i.test(s.name || '') || s.key === 'switch' || s.key === 'restart'),
   );
   if (!stopStep?.startedAt) return null;
 

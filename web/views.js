@@ -199,11 +199,14 @@ export class LogView {
   #mode = storeGet('deployed.logMode') === 'raw' ? 'raw' : 'steps';
   #userToggledSteps = new Map();
   #errIdx = -1;
+  #onModeChange = null;
+  #runContext = null;
   #ro;
 
-  constructor({ logRules = [], foldLines = 12, foldShow = 6, onToggleExpand = null } = {}) {
+  constructor({ logRules = [], foldLines = 12, foldShow = 6, onToggleExpand = null, onModeChange = null } = {}) {
     this.#foldLines = foldLines;
     this.#foldShow = foldShow;
+    this.#onModeChange = onModeChange;
     if (logRules?.length) {
       const compiled = [];
       for (const r of logRules) {
@@ -355,6 +358,11 @@ export class LogView {
     if (this.#raw && this.#mode === 'steps') this.#rerender();
   }
 
+  setRunContext(ctx) {
+    this.#runContext = ctx ?? null;
+    if (this.#raw && this.#mode === 'steps') this.#rerender();
+  }
+
   getMode() {
     return this.#mode;
   }
@@ -366,6 +374,7 @@ export class LogView {
     storeSet('deployed.logMode', next);
     this.modeStepsBtn.classList.toggle('active', next === 'steps');
     this.modeRawBtn.classList.toggle('active', next === 'raw');
+    this.#onModeChange?.(next);
     this.#rerender();
   }
 
@@ -557,6 +566,21 @@ export class LogView {
               : t(status);
 
         const label = step ? stepName(step) : sec.name;
+        const metaText = sec.lineCount > 0 ? `${t('linesCount', sec.lineCount)} · ${durText}` : durText;
+        const extLink =
+          this.#runContext?.projectId && this.#runContext?.runId
+            ? h(
+                'a',
+                {
+                  class: 'log-step-ext',
+                  href: `#/p/${this.#runContext.projectId}/r/${this.#runContext.runId}/s/${sec.index}`,
+                  target: '_blank',
+                  rel: 'noopener noreferrer',
+                  title: t('openInNewTab'),
+                },
+                icon('externalLink', 'ico-sm'),
+              )
+            : null;
         const head = h(
           'button',
           {
@@ -571,10 +595,11 @@ export class LogView {
           sec.digest ? h('span', { class: 'log-step-digest' }, sec.digest) : null,
           sec.warnings > 0 ? h('span', { class: 'log-step-warn' }, `⚠ ${t('warningsCount', sec.warnings)}`) : null,
           sec.errors > 0 ? h('span', { class: 'log-step-err' }, `✕ ${sec.errors}`) : null,
-          h('span', { class: 'log-step-meta' }, `${t('linesCount', sec.lineCount)} · ${durText}`),
+          h('span', { class: 'log-step-meta' }, metaText),
         );
+        const headRow = extLink ? h('div', { class: 'log-step-row' }, head, extLink) : head;
 
-        const sectionEl = h('div', { class: `log-step ${status}${isOpen ? ' open' : ''}`, 'data-step-idx': String(sec.index) }, head);
+        const sectionEl = h('div', { class: `log-step ${status}${isOpen ? ' open' : ''}`, 'data-step-idx': String(sec.index) }, headRow);
 
         if (isOpen) {
           const bodyEl = h('div', { class: 'log-step-body' });
@@ -588,6 +613,29 @@ export class LogView {
           anyBad = true;
         }
         frag.append(sectionEl);
+      }
+
+      if (!this.#filterText && this.#steps?.length) {
+        const seenIdx = new Set(analysis.sections.map((s) => s.index));
+        for (let i = 0; i < this.#steps.length; i++) {
+          if (seenIdx.has(i)) continue;
+          const step = this.#steps[i];
+          const status = step?.status ?? 'pending';
+          frag.append(
+            h(
+              'div',
+              { class: `log-step ${status} upcoming`, 'data-step-idx': String(i) },
+              h(
+                'div',
+                { class: `log-step-head ${status} upcoming` },
+                h('span', { class: 'log-step-chev' }, '·'),
+                h('i', { class: 'dot muted' }),
+                h('span', { class: 'log-step-title' }, `${i + 1}. ${stepName(step)}`),
+                h('span', { class: 'log-step-meta' }, t(status)),
+              ),
+            ),
+          );
+        }
       }
 
       this.foldAllBtn.textContent = anyClosed ? t('expandAll') : t('collapseAll');
@@ -732,6 +780,20 @@ export function deployProgressCard(run, timings, { now = Date.now() } = {}) {
 
   const etaText = prog.etaMs != null ? t('etaRemaining', fmtSec(prog.etaMs / 1000)) : null;
 
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'deploy-progress-svg');
+  svg.setAttribute('viewBox', '0 0 100 5');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  const rect = document.createElementNS(SVG_NS, 'rect');
+  rect.setAttribute('class', 'deploy-progress-fill');
+  rect.setAttribute('x', '0');
+  rect.setAttribute('y', '0');
+  rect.setAttribute('width', String(Math.max(0, Math.min(100, prog.pct))));
+  rect.setAttribute('height', '5');
+  rect.setAttribute('rx', '2.5');
+  svg.append(rect);
+
   return h(
     'div',
     { class: 'deploy-progress' },
@@ -757,7 +819,7 @@ export function deployProgressCard(run, timings, { now = Date.now() } = {}) {
         h('span', { class: 'deploy-progress-pct' }, `${prog.pct}%`),
       ),
     ),
-    h('div', { class: 'deploy-progress-track' }, h('div', { class: 'deploy-progress-bar', style: `width: ${prog.pct}%` })),
+    h('div', { class: 'deploy-progress-track' }, svg),
   );
 }
 

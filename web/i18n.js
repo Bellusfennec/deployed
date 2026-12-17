@@ -341,7 +341,7 @@ const DICT = {
     logModeRaw: 'Raw log',
     expandAll: 'Expand all',
     collapseAll: 'Collapse all',
-    linesCount: (n) => `${n} lines`,
+    linesCount: (n) => `${n} ${n === 1 ? 'line' : 'lines'}`,
     warningsCount: (n) => `${n} warn`,
     etaRemaining: (s) => `~${s} left`,
     stepProgress: (i, total, name) => `Step ${i}/${total}: ${name}`,
@@ -703,7 +703,12 @@ const DICT = {
     logModeRaw: 'Сырой лог',
     expandAll: 'Развернуть все',
     collapseAll: 'Свернуть все',
-    linesCount: (n) => `${n} строк`,
+    linesCount: (n) => {
+      const m10 = n % 10;
+      const m100 = n % 100;
+      const word = m10 === 1 && m100 !== 11 ? 'строка' : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? 'строки' : 'строк';
+      return `${n} ${word}`;
+    },
     warningsCount: (n) => `${n} предупр.`,
     etaRemaining: (s) => `осталось ~${s}`,
     stepProgress: (i, total, name) => `Шаг ${i} из ${total}: ${name}`,
