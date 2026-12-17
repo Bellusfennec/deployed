@@ -781,7 +781,13 @@ tr.selected { background: rgba(88, 166, 255, .1); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dot.pulse, .pipe-step.running, .drawer, .toast, .spin, .top-progress, .cmd-backdrop { animation: none; }
+  .dot.pulse, .pipe-step.running, .drawer, .toast, .spin, .top-progress, .cmd-backdrop,
+  .conn-beacon::after, .conn-eq i, .conn-pill.is-recovered, .conn-hud-laser, .ecg-pulse,
+  .orbit-cw, .orbit-ccw, .radar-sweep, .sat-orbit, .sonar-ring, .radar-core,
+  .wave-path, .wow-skel-card::after, .wow-skel-group::after,
+  .mon-reveal, .mon-pulse-tick {
+    animation: none !important;
+  }
   * { transition: none !important; }
 }
 
@@ -931,4 +937,451 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   padding: 3px 6px;
   font: inherit;
   font-size: 12px;
+}
+
+/* ==========================================================================
+   Connection Pill, Telemetry HUD & Orbital Radar Stage (WOW Animations)
+   ========================================================================== */
+
+.conn-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--mute);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow: hidden;
+  cursor: default;
+  transition: border-color .25s ease, color .25s ease, background .25s ease, box-shadow .25s ease;
+}
+.conn-pill.is-online {
+  border-color: rgba(63, 185, 80, .28);
+}
+.conn-pill.is-reconnecting {
+  cursor: pointer;
+  color: var(--warn);
+  border-color: rgba(210, 153, 34, .55);
+  background: rgba(210, 153, 34, .1);
+  box-shadow: 0 0 12px rgba(210, 153, 34, .16);
+}
+.conn-pill.is-offline {
+  cursor: pointer;
+  color: var(--bad);
+  border-color: rgba(248, 81, 73, .6);
+  background: rgba(248, 81, 73, .12);
+  box-shadow: 0 0 14px rgba(248, 81, 73, .2);
+}
+.conn-pill.is-recovered {
+  color: var(--ok);
+  border-color: rgba(63, 185, 80, .65);
+  background: rgba(63, 185, 80, .14);
+  animation: conn-recover 1.4s ease-out;
+}
+@keyframes conn-recover {
+  0% { box-shadow: 0 0 0 0 rgba(63, 185, 80, .55); }
+  55% { box-shadow: 0 0 18px 4px rgba(63, 185, 80, .25); }
+  100% { box-shadow: 0 0 0 0 rgba(63, 185, 80, 0); }
+}
+
+.conn-beacon {
+  position: relative;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex-shrink: 0;
+}
+.conn-beacon::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ok);
+  animation: sonar-dot 2.4s cubic-bezier(.22, .61, .36, 1) infinite;
+}
+@keyframes sonar-dot {
+  0% { transform: scale(.8); opacity: .85; }
+  75%, 100% { transform: scale(2.4); opacity: 0; }
+}
+
+.conn-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+}
+.conn-eq i {
+  display: block;
+  width: 2px;
+  height: 4px;
+  border-radius: 1px;
+  background: currentColor;
+  animation: eq-bar .9s ease-in-out infinite;
+}
+.conn-eq i:nth-child(2) { animation-delay: .18s; }
+.conn-eq i:nth-child(3) { animation-delay: .36s; }
+@keyframes eq-bar {
+  0%, 100% { height: 3px; opacity: .45; }
+  50% { height: 11px; opacity: 1; }
+}
+.conn-ico { display: inline-flex; align-items: center; }
+
+/* Non-destructive Connection HUD */
+.conn-hud {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+  animation: fade-slide .22s ease-out;
+}
+.conn-hud.state-reconnecting {
+  color: var(--warn);
+  border-color: rgba(210, 153, 34, .5);
+  background: linear-gradient(180deg, rgba(210, 153, 34, .1) 0%, var(--surface) 100%);
+}
+.conn-hud.state-offline {
+  color: var(--bad);
+  border-color: rgba(248, 81, 73, .55);
+  background: linear-gradient(180deg, rgba(248, 81, 73, .11) 0%, var(--surface) 100%);
+}
+.conn-hud.state-recovered {
+  color: var(--ok);
+  border-color: rgba(63, 185, 80, .55);
+  background: linear-gradient(180deg, rgba(63, 185, 80, .12) 0%, var(--surface) 100%);
+}
+.conn-hud-laser {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent 0%, currentColor 50%, transparent 100%);
+  background-size: 200% 100%;
+  animation: hud-laser 1.6s linear infinite;
+}
+@keyframes hud-laser {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.conn-hud-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  flex-wrap: wrap;
+}
+.conn-hud-ecg {
+  width: 48px;
+  height: 20px;
+  flex-shrink: 0;
+}
+.ecg-bg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  opacity: .22;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ecg-pulse {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 22 60;
+  animation: ecg-flow 1.4s linear infinite;
+}
+@keyframes ecg-flow {
+  from { stroke-dashoffset: 82; }
+  to { stroke-dashoffset: 0; }
+}
+.conn-hud-body {
+  flex: 1;
+  min-width: 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.conn-hud-top {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.conn-hud-title { font-size: 12px; font-weight: 700; }
+.conn-hud-meta { font-size: 11px; color: var(--mute); }
+.conn-hud-hint { font-size: 11px; color: var(--fg); opacity: .85; }
+.conn-hud-retry { border-color: currentColor; color: currentColor; }
+.conn-hud-bar { display: block; width: 100%; height: 2px; background: rgba(128, 128, 128, .12); }
+.conn-hud-fill { fill: currentColor; opacity: .75; transition: width .35s linear; }
+
+/* Full-stage Orbital Telemetry Radar */
+.wow-stage {
+  position: relative;
+  flex: 1;
+  min-height: 320px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 24px 18px;
+  color: var(--acc);
+}
+.wow-stage.mode-scanning { color: var(--acc); }
+.wow-stage.mode-reconnecting { color: var(--warn); }
+.wow-stage.mode-offline { color: var(--bad); }
+.wow-stage.mode-empty { color: var(--mute); }
+
+.wow-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle at 50% 34%, currentColor, transparent 62%),
+    linear-gradient(to right, var(--line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--line) 1px, transparent 1px);
+  background-size: 100% 100%, 28px 28px, 28px 28px;
+  opacity: .11;
+}
+
+.wow-core {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  max-width: 440px;
+  width: 100%;
+  gap: 8px;
+}
+
+.wow-radar {
+  width: 164px;
+  height: 164px;
+  overflow: visible;
+}
+.radar-grid {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  opacity: .2;
+}
+.radar-grid.inner { stroke-dasharray: 2 4; opacity: .25; }
+.radar-axis {
+  stroke: currentColor;
+  stroke-width: .75;
+  opacity: .16;
+}
+.orbit-cw {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-dasharray: 12 8 3 8;
+  opacity: .55;
+  transform-origin: 90px 90px;
+  animation: orbit-cw 14s linear infinite;
+}
+.orbit-ccw {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-dasharray: 6 6;
+  opacity: .45;
+  transform-origin: 90px 90px;
+  animation: orbit-ccw 9s linear infinite;
+}
+.radar-sweep {
+  transform-origin: 90px 90px;
+  animation: radar-sweep 3.2s linear infinite;
+}
+.wow-stage.mode-empty .radar-sweep { animation: none; opacity: .2; }
+.radar-beam {
+  stroke: currentColor;
+  stroke-width: 1.8;
+  opacity: .8;
+}
+.sat-orbit {
+  transform-origin: 90px 90px;
+  animation: orbit-cw 7s linear infinite;
+}
+.sat-dot { fill: currentColor; }
+.sat-dot.dim { opacity: .55; }
+
+.sonar-ring {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  transform-origin: 90px 90px;
+  animation: sonar-expand 3s cubic-bezier(.16, .84, .44, 1) infinite;
+}
+.sonar-ring.r2 { animation-delay: 1s; }
+.sonar-ring.r3 { animation-delay: 2s; }
+.wow-stage.mode-empty .sonar-ring { animation: none; opacity: .15; }
+
+.radar-core {
+  fill: var(--bg);
+  stroke: currentColor;
+  stroke-width: 1.8;
+  transform-origin: 90px 90px;
+  animation: core-breathe 2.2s ease-in-out infinite;
+}
+.radar-core-dot { fill: currentColor; }
+
+@keyframes orbit-cw { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes orbit-ccw { from { transform: rotate(360deg); } to { transform: rotate(0deg); } }
+@keyframes radar-sweep { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes sonar-expand {
+  0% { transform: scale(.55); opacity: .75; }
+  100% { transform: scale(3.15); opacity: 0; }
+}
+@keyframes core-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.09); }
+}
+
+.wow-wave {
+  width: min(260px, 85%);
+  height: 26px;
+}
+.wave-base { stroke: currentColor; stroke-width: 1; opacity: .18; }
+.wave-path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 90 190;
+  animation: wave-travel 2.1s linear infinite;
+}
+.wow-stage.mode-offline .wave-path { animation-duration: 3.4s; opacity: .7; }
+.wow-stage.mode-empty .wave-path { animation: none; stroke-dasharray: none; opacity: .35; }
+@keyframes wave-travel {
+  from { stroke-dashoffset: 280; }
+  to { stroke-dashoffset: 0; }
+}
+
+.wow-title {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--fg);
+}
+.wow-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--mute);
+  line-height: 1.5;
+}
+.wow-meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  font-size: 11px;
+}
+.wow-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  opacity: .9;
+}
+.wow-countdown { color: var(--mute); }
+.wow-progress {
+  width: min(240px, 80%);
+  height: 2px;
+  margin-top: 4px;
+  background: var(--line);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.wow-progress-fill { fill: currentColor; transition: width .35s linear; }
+
+/* Shimmering Monitor Skeleton Preview */
+.wow-skeleton {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 960px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  opacity: .65;
+}
+.wow-skel-vitals {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.wow-skel-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.wow-skel-card,
+.wow-skel-group {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.wow-skel-card { height: 64px; }
+.wow-skel-group { height: 84px; }
+.wow-skel-card::after,
+.wow-skel-group::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent 0%, rgba(139, 148, 158, .14) 50%, transparent 100%);
+  animation: skel-shimmer 1.7s ease-in-out infinite;
+}
+@keyframes skel-shimmer {
+  100% { transform: translateX(100%); }
+}
+
+/* Monitor Entrance, Stale & Fresh-Tick Animations */
+.mon-reveal {
+  animation: mon-enter .38s cubic-bezier(.16, 1, .3, 1) both;
+}
+.mon-reveal:nth-child(2) { animation-delay: .05s; }
+.mon-reveal:nth-child(3) { animation-delay: .1s; }
+.mon-reveal:nth-child(4) { animation-delay: .15s; }
+@keyframes mon-enter {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.mon-stale {
+  opacity: .84;
+  transition: opacity .25s ease;
+}
+.mon-pulse-tick {
+  animation: mon-tick .9s ease-out;
+}
+@keyframes mon-tick {
+  0% { box-shadow: 0 0 0 0 rgba(88, 166, 255, .28); }
+  100% { box-shadow: 0 0 0 0 rgba(88, 166, 255, 0); }
+}
+
+@media (max-width: 700px) {
+  .wow-skel-vitals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wow-skel-groups { grid-template-columns: 1fr; }
+  .wow-radar { width: 136px; height: 136px; }
 }

@@ -187,7 +187,10 @@ function buildReportMarkdown(d) {
   return lines.filter((l) => l !== undefined).join('\n');
 }
 
-export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 'bars' } = {}) {
+export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 'bars', animateReveal = false, stale = false } = {}) {
+  container.classList.toggle('mon-stale', Boolean(stale));
+  const revealCls = animateReveal ? ' mon-reveal' : '';
+  const tickCls = !animateReveal && !stale ? ' mon-pulse-tick' : '';
   const diag = d.diagnosis || {};
   const lvl = diag.level === 'bad' ? 'bad' : diag.level === 'warn' ? 'warn' : 'ok';
   const appChain = d.chains?.app || [];
@@ -213,7 +216,7 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
 
   const banner = h(
     'section',
-    { class: `banner ${lvl}` },
+    { class: `banner ${lvl}${revealCls}${tickCls}` },
     h(
       'div',
       { class: 'diag-top' },
@@ -241,7 +244,7 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
     { class: 'vcard' },
     h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon('cpu', 'ico-sm'), 'CPU'), h('span', null, host.cores ? `${host.cores} cores` : '')),
     h('div', { class: 'v' }, cpuVal != null ? `${cpuVal}%` : '–', host.load != null ? h('small', null, `load ${host.load}`) : null),
-    sparkSvg(hs.map((x) => x.cpu), 100, vitalMode, { timestamps: hs.map((x) => x.ts) }),
+    sparkSvg(hs.map((x) => x.cpu), 100, vitalMode, { timestamps: hs.map((x) => x.t ?? x.ts) }),
   );
   const ramCard = h(
     'div',
@@ -253,7 +256,7 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
       host.ram_pct != null ? `${host.ram_pct}%` : '–',
       host.ram_used_gb != null ? h('small', null, `${host.ram_used_gb}/${host.ram_total_gb} GB`) : null,
     ),
-    sparkSvg(hs.map((x) => x.ram), 100, vitalMode, { timestamps: hs.map((x) => x.ts) }),
+    sparkSvg(hs.map((x) => x.ram), 100, vitalMode, { timestamps: hs.map((x) => x.t ?? x.ts) }),
   );
   const diskCls = clsPct(host.disk_pct);
   const barFill = h('i', { class: diskCls });
@@ -275,12 +278,12 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
     h('div', { class: `v ${tlsCls}` }, h('i', { class: `dot ${tlsCls}` }), tlsVal, h('small', null, tlsSub)),
     h('div', { class: 'diag-sub', title: tls?.cn || '' }, tls?.cn || ''),
   );
-  const vitals = h('section', { class: 'vitals' }, cpuCard, ramCard, diskCard, tlsCard);
+  const vitals = h('section', { class: `vitals${revealCls}` }, cpuCard, ramCard, diskCard, tlsCard);
 
   // Groups
   const groups = h(
     'section',
-    { class: 'groups' },
+    { class: `groups${revealCls}` },
     (d.groups || []).map((g) => {
       const items = (d.checks || []).filter((c) => c.group === g.id);
       if (!items.length) return null;
@@ -308,7 +311,7 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
   const incs = d.incidents || [];
   const incBox = h(
     'section',
-    { class: 'inc-box' },
+    { class: `inc-box${revealCls}` },
     h('div', { class: 'grp-h' }, h('span', { class: 'k-ico' }, icon('alertTriangle', 'ico-sm'), `${t('incidentsFor')} ${d.range}`), h('span', null, String(incs.length))),
     incs.length === 0
       ? h('div', { class: 'dim small' }, t('noIncidents'))
@@ -332,4 +335,219 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
   );
 
   container.replaceChildren(banner, vitals, groups, incBox);
+}
+
+/**
+ * Full-stage animated Telemetry Radar for scanning / reconnecting / offline / empty states.
+ * Updates in-place via `.update()` so CSS/SVG animations never reset on countdown ticks.
+ */
+export function createWowStage({
+  mode = 'scanning',
+  title = '',
+  subtitle = '',
+  attempt = 0,
+  retryInSec = null,
+  showSkeleton = false,
+  onRetry = null,
+} = {}) {
+  const radarSvg = svgEl('svg', { class: 'wow-radar', viewBox: '0 0 180 180', 'aria-hidden': 'true' }, [
+    svgEl('defs', {}, [
+      svgEl('radialGradient', { id: 'wow-radar-glow', cx: '50%', cy: '50%', r: '50%' }, [
+        svgEl('stop', { offset: '0%', 'stop-color': 'currentColor', 'stop-opacity': '0.28' }),
+        svgEl('stop', { offset: '65%', 'stop-color': 'currentColor', 'stop-opacity': '0.06' }),
+        svgEl('stop', { offset: '100%', 'stop-color': 'currentColor', 'stop-opacity': '0' }),
+      ]),
+      svgEl('linearGradient', { id: 'wow-sweep-grad', x1: '0%', y1: '0%', x2: '100%', y2: '100%' }, [
+        svgEl('stop', { offset: '0%', 'stop-color': 'currentColor', 'stop-opacity': '0.45' }),
+        svgEl('stop', { offset: '100%', 'stop-color': 'currentColor', 'stop-opacity': '0' }),
+      ]),
+    ]),
+    svgEl('circle', { class: 'radar-glow', cx: '90', cy: '90', r: '84', fill: 'url(#wow-radar-glow)' }),
+    svgEl('circle', { class: 'sonar-ring r1', cx: '90', cy: '90', r: '24' }),
+    svgEl('circle', { class: 'sonar-ring r2', cx: '90', cy: '90', r: '24' }),
+    svgEl('circle', { class: 'sonar-ring r3', cx: '90', cy: '90', r: '24' }),
+    svgEl('circle', { class: 'radar-grid', cx: '90', cy: '90', r: '76' }),
+    svgEl('circle', { class: 'radar-grid inner', cx: '90', cy: '90', r: '48' }),
+    svgEl('line', { class: 'radar-axis', x1: '90', y1: '8', x2: '90', y2: '172' }),
+    svgEl('line', { class: 'radar-axis', x1: '8', y1: '90', x2: '172', y2: '90' }),
+    svgEl('circle', { class: 'orbit-cw', cx: '90', cy: '90', r: '66' }),
+    svgEl('circle', { class: 'orbit-ccw', cx: '90', cy: '90', r: '38' }),
+    svgEl('g', { class: 'radar-sweep' }, [
+      svgEl('path', { d: 'M 90 90 L 90 14 A 76 76 0 0 1 156 52 Z', fill: 'url(#wow-sweep-grad)' }),
+      svgEl('line', { class: 'radar-beam', x1: '90', y1: '90', x2: '90', y2: '14' }),
+    ]),
+    svgEl('g', { class: 'sat-orbit' }, [
+      svgEl('circle', { class: 'sat-dot', cx: '90', cy: '24', r: '3' }),
+      svgEl('circle', { class: 'sat-dot dim', cx: '156', cy: '90', r: '2.2' }),
+    ]),
+    svgEl('polygon', { class: 'radar-core', points: '90,74 104,82 104,98 90,106 76,98 76,82' }),
+    svgEl('circle', { class: 'radar-core-dot', cx: '90', cy: '90', r: '4' }),
+  ]);
+
+  const waveSvg = svgEl('svg', { class: 'wow-wave', viewBox: '0 0 240 28', preserveAspectRatio: 'none', 'aria-hidden': 'true' }, [
+    svgEl('line', { class: 'wave-base', x1: '0', y1: '14', x2: '240', y2: '14' }),
+    svgEl('path', {
+      class: 'wave-path',
+      d: 'M0,14 L38,14 L46,14 L52,5 L58,23 L64,10 L70,14 L112,14 L118,14 L124,3 L130,25 L136,8 L142,14 L184,14 L190,14 L196,6 L202,22 L208,11 L214,14 L240,14',
+    }),
+  ]);
+
+  const titleEl = h('h2', { class: 'wow-title' });
+  const subEl = h('p', { class: 'wow-sub' });
+  const attemptEl = h('span', { class: 'wow-badge', hidden: true });
+  const countdownEl = h('span', { class: 'wow-countdown', hidden: true });
+  const retryBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn primary wow-retry',
+      hidden: !onRetry,
+      onclick: () => onRetry?.(),
+    },
+    icon('refresh', 'ico-sm'),
+    t('connRetryNow'),
+  );
+  const metaRow = h('div', { class: 'wow-meta' }, attemptEl, countdownEl, retryBtn);
+
+  const progFill = svgEl('rect', { class: 'wow-progress-fill', x: '0', y: '0', width: '100', height: '2', rx: '1' });
+  const progSvg = svgEl('svg', { class: 'wow-progress', viewBox: '0 0 100 2', preserveAspectRatio: 'none', 'aria-hidden': 'true' }, [progFill]);
+
+  const skeletonEl = h(
+    'div',
+    { class: 'wow-skeleton', hidden: !showSkeleton },
+    h(
+      'div',
+      { class: 'wow-skel-vitals' },
+      h('div', { class: 'wow-skel-card' }),
+      h('div', { class: 'wow-skel-card' }),
+      h('div', { class: 'wow-skel-card' }),
+      h('div', { class: 'wow-skel-card' }),
+    ),
+    h(
+      'div',
+      { class: 'wow-skel-groups' },
+      h('div', { class: 'wow-skel-group' }),
+      h('div', { class: 'wow-skel-group' }),
+    ),
+  );
+
+  const el = h(
+    'section',
+    { class: `wow-stage mode-${mode}` },
+    h('div', { class: 'wow-bg', 'aria-hidden': 'true' }),
+    h(
+      'div',
+      { class: 'wow-core' },
+      radarSvg,
+      waveSvg,
+      titleEl,
+      subEl,
+      metaRow,
+      progSvg,
+    ),
+    skeletonEl,
+  );
+
+  function update(next = {}) {
+    if (next.mode) {
+      el.className = `wow-stage mode-${next.mode}`;
+    }
+    if (next.title !== undefined) titleEl.textContent = next.title;
+    if (next.subtitle !== undefined) subEl.textContent = next.subtitle;
+    if (next.attempt !== undefined) {
+      const n = Number(next.attempt) || 0;
+      attemptEl.hidden = n <= 0;
+      if (n > 0) attemptEl.textContent = t('connAttempt', n);
+    }
+    if (next.retryInSec !== undefined) {
+      const s = next.retryInSec;
+      countdownEl.hidden = s == null;
+      if (s != null) countdownEl.textContent = t('connNextRetry', Math.max(0, Math.ceil(s)));
+    }
+    if (next.progressPct !== undefined) {
+      const pct = next.progressPct == null ? 100 : Math.max(0, Math.min(100, Number(next.progressPct)));
+      progFill.setAttribute('width', String(pct));
+    }
+    if (next.showSkeleton !== undefined) {
+      skeletonEl.hidden = !next.showSkeleton;
+    }
+    if (next.onRetry !== undefined) {
+      retryBtn.hidden = !next.onRetry;
+    }
+  }
+
+  update({ mode, title, subtitle, attempt, retryInSec, progressPct: mode === 'scanning' ? 100 : 100, showSkeleton });
+  return { el, update };
+}
+
+/**
+ * Non-destructive animated connection HUD banner displayed above preserved data.
+ */
+export function createConnHud({ hint = '', onRetry = null } = {}) {
+  const ecgSvg = svgEl('svg', { class: 'conn-hud-ecg', viewBox: '0 0 48 20', 'aria-hidden': 'true' }, [
+    svgEl('polyline', { class: 'ecg-bg', points: '0,10 12,10 16,4 20,16 24,7 28,13 32,10 48,10' }),
+    svgEl('polyline', { class: 'ecg-pulse', points: '0,10 12,10 16,4 20,16 24,7 28,13 32,10 48,10' }),
+  ]);
+  const titleEl = h('strong', { class: 'conn-hud-title' });
+  const metaEl = h('span', { class: 'conn-hud-meta' });
+  const hintEl = h('div', { class: 'conn-hud-hint' }, hint);
+  const retryBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn conn-hud-retry',
+      hidden: !onRetry,
+      onclick: () => onRetry?.(),
+    },
+    icon('refresh', 'ico-sm'),
+    t('connRetryNow'),
+  );
+  const fillRect = svgEl('rect', { class: 'conn-hud-fill', x: '0', y: '0', width: '100', height: '2' });
+  const barSvg = svgEl('svg', { class: 'conn-hud-bar', viewBox: '0 0 100 2', preserveAspectRatio: 'none', 'aria-hidden': 'true' }, [fillRect]);
+
+  const el = h(
+    'div',
+    { class: 'conn-hud', hidden: true, role: 'status', 'aria-live': 'polite' },
+    h('div', { class: 'conn-hud-laser', 'aria-hidden': 'true' }),
+    h(
+      'div',
+      { class: 'conn-hud-row' },
+      ecgSvg,
+      h('div', { class: 'conn-hud-body' }, h('div', { class: 'conn-hud-top' }, titleEl, metaEl), hintEl),
+      retryBtn,
+    ),
+    barSvg,
+  );
+
+  function setState({ state = 'online', attempt = 0, retryInSec = null, cachedAgeSec = null, hint: nextHint, progressPct = null } = {}) {
+    if (nextHint !== undefined) hintEl.textContent = nextHint;
+    if (state === 'online') {
+      el.hidden = true;
+      el.className = 'conn-hud';
+      return;
+    }
+    el.hidden = false;
+    el.className = `conn-hud state-${state}`;
+    if (state === 'recovered') {
+      titleEl.textContent = t('connRecovered');
+      metaEl.textContent = '';
+      retryBtn.hidden = true;
+      fillRect.setAttribute('width', '100');
+      return;
+    }
+    titleEl.textContent = state === 'offline' ? t('noConnection') : t('connReconnecting');
+    const parts = [];
+    if (attempt > 0) parts.push(t('connAttempt', attempt));
+    if (retryInSec != null) parts.push(t('connNextRetry', Math.max(0, Math.ceil(retryInSec))));
+    if (cachedAgeSec != null && cachedAgeSec >= 0) parts.push(t('connCachedAge', Math.round(cachedAgeSec)));
+    metaEl.textContent = parts.join(' · ');
+    retryBtn.hidden = !onRetry;
+    if (progressPct != null) {
+      fillRect.setAttribute('width', String(Math.max(0, Math.min(100, progressPct))));
+    } else {
+      fillRect.setAttribute('width', '100');
+    }
+  }
+
+  return { el, setState };
 }

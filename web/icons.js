@@ -199,11 +199,31 @@ const PATHS = {
     ['line', { x1: '14', y1: '10', x2: '21', y2: '3' }],
     ['line', { x1: '3', y1: '21', x2: '10', y2: '14' }],
   ],
+  wifiOff: [
+    ['line', { x1: '2', y1: '2', x2: '22', y2: '22' }],
+    ['path', { d: 'M8.5 16.5a5 5 0 0 1 7 0' }],
+    ['path', { d: 'M2 8.82a15 15 0 0 1 4.17-2.65' }],
+    ['path', { d: 'M10.66 5c4.01-.36 8.14.9 11.34 3.76' }],
+    ['path', { d: 'M16.85 11.25a10 10 0 0 1 2.22 1.68' }],
+    ['path', { d: 'M5 13a10 10 0 0 1 5.24-2.76' }],
+    ['line', { x1: '12', y1: '20', x2: '12.01', y2: '20' }],
+  ],
+  radio: [
+    ['path', { d: 'M4.9 19.1C1 15.2 1 8.8 4.9 4.9' }],
+    ['path', { d: 'M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5' }],
+    ['circle', { cx: '12', cy: '12', r: '2' }],
+    ['path', { d: 'M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5' }],
+    ['path', { d: 'M19.1 4.9C23 8.8 23 15.1 19.1 19' }],
+  ],
 };
 
 export function icon(name, cls = 'ico') {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
+  // Fallback size so the icon never blows up to full-screen if CSS is late/stale
+  const px = cls.includes('ico-brand') ? 16 : cls.includes('ico-sm') ? 12 : 14;
+  svg.setAttribute('width', String(px));
+  svg.setAttribute('height', String(px));
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
   svg.setAttribute('stroke-width', '1.75');

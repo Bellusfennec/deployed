@@ -640,6 +640,9 @@ export class Monitor {
       this.#timer = null;
     } else if (!wasEnabled && !this.#stopped) {
       this.#loop();
+    } else if (!this.#stopped) {
+      const missingProject = (newConfig.projects ?? []).some((p) => !this.#latest.checksByProject[p.id]);
+      if (missingProject) this.probeOnce().catch(() => {});
     }
   }
 
@@ -962,7 +965,15 @@ export class Monitor {
     const rangeKey = RANGES[range] ? range : '24h';
     const [windowSec, numBuckets] = RANGES[rangeKey];
     if (this.#latest.checks.length === 0 && this.#config.monitor?.enabled) {
-      await this.probeOnce();
+      let waitTimer = null;
+      await Promise.race([
+        this.probeOnce().catch(() => {}),
+        new Promise((resolve) => {
+          waitTimer = setTimeout(resolve, 2500);
+          waitTimer.unref?.();
+        }),
+      ]);
+      clearTimeout(waitTimer);
     }
 
     const project = projectId ? this.#config.projects.find((p) => p.id === projectId) ?? null : this.#config.projects[0] ?? null;
@@ -1071,6 +1082,7 @@ export class Monitor {
       range: rangeKey,
       interval: this.#config.monitor?.intervalSec ?? 30,
       samples: inWindow.length,
+      warmingUp: Boolean(this.#latest.checks.length === 0 && this.#config.monitor?.enabled),
       storageWarn: this.storageWarn,
       diagnosis: (pid ? this.#latest.diagByProject[pid] : null) ?? this.#latest.diagGlobal ?? { level: 'ok', title: 'Waiting for first probe…', detail: '', tags: [] },
       chains: { app: appChain, net: netChain },

@@ -1,7 +1,7 @@
 import { renderCharts, whoLineEl } from './charts.js';
 import { fmtDateTime, fmtNowTime, fmtSec, getLang, getTimezone, setLang, setTimezone, t } from './i18n.js';
 import { icon } from './icons.js';
-import { renderMonitor } from './monitor.js';
+import { createConnHud, createWowStage, renderMonitor } from './monitor.js';
 import {
   commitDiffCard,
   confirmButton,
@@ -18,17 +18,64 @@ import {
 class AuthError extends Error {}
 class ApiError extends Error {}
 
-async function api(path, { method = 'GET', body } = {}) {
-  const response = await fetch(`api/${path}`, {
-    method,
-    credentials: 'same-origin',
-    headers: { 'X-Requested-With': 'deployed', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-  if (response.status === 401 && path !== 'login') throw new AuthError();
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new ApiError(data.error ?? response.statusText), { status: response.status });
-  return data;
+const BACKOFF_STEPS = [2000, 4000, 7000, 10000];
+function backoffMs(failures) {
+  return BACKOFF_STEPS[Math.min(Math.max(0, failures - 1), BACKOFF_STEPS.length - 1)];
+}
+
+async function apiOnce(path, { method = 'GET', body, timeoutMs = 12000, signal } = {}) {
+  const ctrl = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => ctrl.abort();
+  if (signal) {
+    if (signal.aborted) ctrl.abort();
+    else signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+      }, timeoutMs)
+    : null;
+  try {
+    const response = await fetch(`api/${path}`, {
+      method,
+      credentials: 'same-origin',
+      signal: ctrl.signal,
+      headers: { 'X-Requested-With': 'deployed', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    if (response.status === 401 && path !== 'login') throw new AuthError();
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw Object.assign(new ApiError(data.error ?? response.statusText), { status: response.status });
+    return data;
+  } catch (err) {
+    if (timedOut) throw new ApiError('Request timeout');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+async function api(path, opts = {}) {
+  const method = opts.method ?? 'GET';
+  const shouldRetry = opts.retry ?? (method === 'GET');
+  try {
+    return await apiOnce(path, opts);
+  } catch (err) {
+    if (err instanceof AuthError || !shouldRetry || opts.signal?.aborted) throw err;
+    const isTransient =
+      err.name === 'TypeError'
+      || err.message === 'Request timeout'
+      || err.status === 502
+      || err.status === 503
+      || err.status === 504;
+    if (!isTransient) throw err;
+    await new Promise((r) => setTimeout(r, 600));
+    if (opts.signal?.aborted) throw err;
+    return apiOnce(path, opts);
+  }
 }
 
 const app = document.getElementById('app');
@@ -66,6 +113,7 @@ const storeSet = (k, v) => {
 let meta = null;
 let view = null;
 let headerTimers = [];
+let headerCleanups = [];
 let customCssLoaded = false;
 let currentProjectId = null;
 let currentTab = 'deploy';
@@ -237,6 +285,8 @@ function openCommandPalette() {
 function clearHeaderTimers() {
   for (const id of headerTimers) clearInterval(id);
   headerTimers = [];
+  for (const fn of headerCleanups) fn();
+  headerCleanups = [];
 }
 
 function applyUiConfig(ui = {}) {
@@ -376,7 +426,27 @@ function buildHeader({ projectId, activeTab, signedIn }) {
   );
 
   const svcChipEl = h('a', { class: 'svc-chip', href: `#/p/${projectId}/units` });
-  const tsEl = h('small', { class: 'ts-chip' });
+  const connBeacon = h('i', { class: 'conn-beacon' });
+  const connEq = h('span', { class: 'conn-eq', hidden: true }, h('i'), h('i'), h('i'));
+  const connIco = h('span', { class: 'conn-ico', hidden: true }, icon('wifiOff', 'ico-sm'));
+  const connLabel = h('span', { class: 'conn-label' }, fmtNowTime());
+  let connState = 'online';
+  let retryHandler = null;
+  let recoverTimer = null;
+  const tsEl = h(
+    'button',
+    {
+      type: 'button',
+      class: 'conn-pill is-online',
+      onclick: () => {
+        if (connState === 'reconnecting' || connState === 'offline') retryHandler?.();
+      },
+    },
+    connBeacon,
+    connEq,
+    connIco,
+    connLabel,
+  );
 
   const langSel = h(
     'select',
@@ -538,11 +608,62 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     setInterval(refreshSvcChip, 5000),
   );
 
+  function applyConnVisual(state, retryInSec = null) {
+    connState = state;
+    tsEl.className = `conn-pill is-${state}`;
+    connBeacon.hidden = state === 'reconnecting' || state === 'offline';
+    connEq.hidden = state !== 'reconnecting';
+    connIco.hidden = state !== 'offline';
+    tsEl.title = state === 'reconnecting' || state === 'offline' ? t('connRetryNow') : '';
+    if (state === 'online') {
+      connLabel.textContent = `${t('updatedAt')} ${fmtNowTime()}`;
+    } else if (state === 'recovered') {
+      connLabel.textContent = t('connRecovered');
+    } else if (state === 'reconnecting') {
+      connLabel.textContent = retryInSec != null ? `${t('connReconnecting')} ${Math.max(0, Math.ceil(retryInSec))}s` : t('connReconnecting');
+    } else {
+      connLabel.textContent = retryInSec != null ? `${t('noConnection')} · ${Math.max(0, Math.ceil(retryInSec))}s` : t('noConnection');
+    }
+  }
+
+  function setConnState(state, { retryInSec = null } = {}) {
+    clearTimeout(recoverTimer);
+    recoverTimer = null;
+    if (state === 'online' && (connState === 'reconnecting' || connState === 'offline')) {
+      applyConnVisual('recovered');
+      recoverTimer = setTimeout(() => {
+        if (connState === 'recovered') applyConnVisual('online');
+      }, 2200);
+      return;
+    }
+    applyConnVisual(state, retryInSec);
+  }
+
+  const onNetOnline = () => {
+    if (connState !== 'online') retryHandler?.();
+  };
+  const onNetOffline = () => setConnState('offline');
+  const onVisChange = () => {
+    if (!document.hidden && connState !== 'online') retryHandler?.();
+  };
+  window.addEventListener('online', onNetOnline);
+  window.addEventListener('offline', onNetOffline);
+  document.addEventListener('visibilitychange', onVisChange);
+  headerCleanups.push(() => {
+    clearTimeout(recoverTimer);
+    window.removeEventListener('online', onNetOnline);
+    window.removeEventListener('offline', onNetOffline);
+    document.removeEventListener('visibilitychange', onVisChange);
+  });
+
   return {
     header,
+    setConnState,
+    onRetry(fn) {
+      retryHandler = fn;
+    },
     setTs(ok) {
-      tsEl.className = `ts-chip${ok ? '' : ' bad'}`;
-      tsEl.textContent = ok ? `${t('updatedAt')} ${fmtNowTime()}` : t('noConnection');
+      setConnState(ok ? 'online' : 'offline');
     },
   };
 }
@@ -687,7 +808,8 @@ function deployView(projectId, routeRunId, hdr) {
   };
   drawerCloseBtn.onclick = () => closeDrawer();
 
-  const root = h('main', null, errBanner, subnav, pipeSlot, drawer, drawerSplitter, grid);
+  const connHud = createConnHud({ hint: t('connDeployHint'), onRetry: () => retryNow() });
+  const root = h('main', null, errBanner, connHud.el, subnav, pipeSlot, drawer, drawerSplitter, grid);
 
   let latest = null;
   let latestTimings = [];
@@ -700,7 +822,19 @@ function deployView(projectId, routeRunId, hdr) {
   let drawerTimer = null;
   let stepTick = null;
   let pollTimer = null;
+  let countdownTimer = null;
+  let consecutiveFailures = 0;
+  let recoverHudTimer = null;
   let destroyed = false;
+
+  function retryNow() {
+    if (destroyed) return;
+    clearTimeout(pollTimer);
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+    loadProject();
+  }
+  hdr.onRetry(retryNow);
 
   async function act(path, body, toastMsg) {
     errBanner.hidden = true;
@@ -1075,7 +1209,18 @@ function deployView(projectId, routeRunId, hdr) {
         api(`logs?project=${encodeURIComponent(projectId)}`).catch(() => []),
       ]);
       latest = p;
-      hdr.setTs(true);
+      const wasDisconnected = consecutiveFailures > 0;
+      consecutiveFailures = 0;
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+      hdr.setConnState('online');
+      if (wasDisconnected) {
+        connHud.setState({ state: 'recovered' });
+        clearTimeout(recoverHudTimer);
+        recoverHudTimer = setTimeout(() => connHud.setState({ state: 'online' }), 2200);
+      } else {
+        connHud.setState({ state: 'online' });
+      }
       const busy = p.busy !== 'idle';
       const targetRunId = routeRunId ?? p.activeRun ?? p.runs[0]?.id ?? null;
       await attachRun(targetRunId);
@@ -1192,7 +1337,23 @@ function deployView(projectId, routeRunId, hdr) {
       updatePermBanner(shownRun, p);
     } catch (err) {
       if (err instanceof AuthError) return route();
-      hdr.setTs(false);
+      consecutiveFailures += 1;
+      const delay = backoffMs(consecutiveFailures);
+      const state = consecutiveFailures >= 2 ? 'offline' : 'reconnecting';
+      const nextRetryAt = Date.now() + delay;
+      const updateCountdown = () => {
+        const leftMs = Math.max(0, nextRetryAt - Date.now());
+        const sec = Math.ceil(leftMs / 1000);
+        const pct = delay > 0 ? Math.round((leftMs / delay) * 100) : 0;
+        connHud.setState({ state, attempt: consecutiveFailures, retryInSec: sec, progressPct: pct });
+        hdr.setConnState(state, { retryInSec: sec });
+      };
+      clearTimeout(recoverHudTimer);
+      updateCountdown();
+      clearInterval(countdownTimer);
+      countdownTimer = setInterval(updateCountdown, 1000);
+      if (!destroyed) pollTimer = setTimeout(loadProject, delay);
+      return;
     }
     if (!destroyed) pollTimer = setTimeout(loadProject, latest?.busy === 'idle' ? 5000 : 2000);
   }
@@ -1217,6 +1378,8 @@ function deployView(projectId, routeRunId, hdr) {
     destroy() {
       destroyed = true;
       clearTimeout(pollTimer);
+      clearTimeout(recoverHudTimer);
+      clearInterval(countdownTimer);
       clearInterval(chartsTimer);
       clearInterval(stepTick);
       clearDrawerExtras();
@@ -1234,18 +1397,88 @@ function monitorView(projectId, hdr) {
   if (!['uptime', 'latency'].includes(stripMode)) stripMode = 'uptime';
   let vitalMode = storeGet('deployed.monVitalMode') || 'bars';
   if (!['bars', 'line'].includes(vitalMode)) vitalMode = 'bars';
+
+  const cacheKey = (r) => `deployed.monCache:${projectId}:${r}`;
+  const readCache = (r) => {
+    try {
+      const raw = sessionStorage.getItem(cacheKey(r));
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  };
+  const writeCache = (r, data) => {
+    try {
+      sessionStorage.setItem(cacheKey(r), JSON.stringify({ data, cachedAt: Date.now() }));
+    } catch {
+      /* ignore quota */
+    }
+  };
+
   let lastData = null;
+  let cachedAt = null;
+  let hasRenderedReal = false;
+  let wowStage = null;
+  let reqSeq = 0;
+  let activeCtrl = null;
+  let pollTimer = null;
+  let countdownTimer = null;
+  let recoverHudTimer = null;
+  let consecutiveFailures = 0;
+  let destroyed = false;
 
   const rngBox = h('div', { class: 'rng' });
   const stripBox = h('div', { class: 'rng' });
   const vitalBox = h('div', { class: 'rng' });
   const recheckBtn = h('button', { type: 'button', class: 'btn' }, icon('refresh', 'ico-sm'), t('recheck').replace(/^↻\s*/u, ''));
   const ctrl = h('div', { class: 'mon-ctrl' }, rngBox, stripBox, vitalBox, recheckBtn);
-  const body = h('div', { class: 'mon' }, h('div', { class: 'muted' }, 'loading…'));
-  const root = h('main', null, ctrl, body);
+  const connHud = createConnHud({ hint: t('connMonitorHint'), onRetry: () => retryNow() });
+  const body = h('div', { class: 'mon' });
+  const root = h('main', null, ctrl, connHud.el, body);
 
-  function redraw() {
-    if (lastData) renderMonitor(body, lastData, { stripMode, vitalMode });
+  function redraw({ animateReveal = false, stale = false } = {}) {
+    if (lastData) renderMonitor(body, lastData, { stripMode, vitalMode, animateReveal, stale });
+  }
+
+  function showStage({ mode, title, subtitle, attempt = 0, retryInSec = null, progressPct = 100, showSkeleton = true, withRetry = true }) {
+    if (!wowStage || !body.contains(wowStage.el)) {
+      wowStage = createWowStage({
+        mode,
+        title,
+        subtitle,
+        attempt,
+        retryInSec,
+        showSkeleton,
+        onRetry: withRetry ? () => retryNow() : null,
+      });
+      body.replaceChildren(wowStage.el);
+    } else {
+      wowStage.update({
+        mode,
+        title,
+        subtitle,
+        attempt,
+        retryInSec,
+        progressPct,
+        showSkeleton,
+        onRetry: withRetry ? () => retryNow() : null,
+      });
+    }
+  }
+
+  const cached = readCache(range);
+  if (cached?.data && cached.data.checks?.length > 0) {
+    lastData = cached.data;
+    cachedAt = cached.cachedAt || Date.now();
+    hasRenderedReal = true;
+    redraw({ animateReveal: true, stale: true });
+  } else {
+    showStage({
+      mode: 'scanning',
+      title: t('monScanningTitle'),
+      subtitle: t('monScanningSub'),
+      showSkeleton: true,
+    });
   }
 
   function drawRangeButtons() {
@@ -1260,7 +1493,14 @@ function monitorView(projectId, hdr) {
               range = r;
               storeSet('deployed.monRange', r);
               drawRangeButtons();
-              loadMon();
+              const hit = readCache(r);
+              if (hit?.data && hit.data.checks?.length > 0) {
+                lastData = hit.data;
+                cachedAt = hit.cachedAt || Date.now();
+                hasRenderedReal = true;
+                redraw({ animateReveal: false, stale: true });
+              }
+              retryNow();
             },
           },
           r,
@@ -1278,7 +1518,7 @@ function monitorView(projectId, hdr) {
               stripMode = k;
               storeSet('deployed.monStripMode', k);
               drawRangeButtons();
-              redraw();
+              redraw({ stale: consecutiveFailures > 0 });
             },
           },
           icon(ico, 'ico-sm'),
@@ -1297,7 +1537,7 @@ function monitorView(projectId, hdr) {
               vitalMode = k;
               storeSet('deployed.monVitalMode', k);
               drawRangeButtons();
-              redraw();
+              redraw({ stale: consecutiveFailures > 0 });
             },
           },
           icon(ico, 'ico-sm'),
@@ -1307,14 +1547,121 @@ function monitorView(projectId, hdr) {
     );
   }
 
+  function scheduleNext(ms) {
+    clearTimeout(pollTimer);
+    if (!destroyed) pollTimer = setTimeout(() => loadMon(), ms);
+  }
+
+  function retryNow() {
+    if (destroyed) return;
+    clearTimeout(pollTimer);
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+    loadMon();
+  }
+  hdr.onRetry(retryNow);
+
   async function loadMon() {
+    if (destroyed) return;
+    clearTimeout(pollTimer);
+    activeCtrl?.abort();
+    const ctrlReq = new AbortController();
+    activeCtrl = ctrlReq;
+    const mySeq = ++reqSeq;
     try {
-      lastData = await api(`monitor/data?project=${encodeURIComponent(projectId)}&range=${encodeURIComponent(range)}`);
-      redraw();
-      hdr.setTs(true);
+      const data = await api(
+        `monitor/data?project=${encodeURIComponent(projectId)}&range=${encodeURIComponent(range)}`,
+        { signal: ctrlReq.signal },
+      );
+      if (destroyed || mySeq !== reqSeq) return;
+      const wasDisconnected = consecutiveFailures > 0;
+      consecutiveFailures = 0;
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+      hdr.setConnState('online');
+      if (wasDisconnected) {
+        connHud.setState({ state: 'recovered' });
+        clearTimeout(recoverHudTimer);
+        recoverHudTimer = setTimeout(() => connHud.setState({ state: 'online' }), 2200);
+      } else {
+        connHud.setState({ state: 'online' });
+      }
+
+      if (data.warmingUp && (!data.checks || data.checks.length === 0)) {
+        if (!hasRenderedReal) {
+          showStage({
+            mode: 'scanning',
+            title: t('monScanningTitle'),
+            subtitle: t('monScanningSub'),
+            showSkeleton: true,
+          });
+        }
+        scheduleNext(2500);
+        return;
+      }
+
+      if (!data.warmingUp && (!data.checks || data.checks.length === 0)) {
+        lastData = data;
+        hasRenderedReal = false;
+        showStage({
+          mode: 'empty',
+          title: t('monNoChecksTitle'),
+          subtitle: t('monNoChecksSub'),
+          showSkeleton: false,
+          withRetry: false,
+        });
+        scheduleNext(15000);
+        return;
+      }
+
+      const firstReal = !hasRenderedReal;
+      lastData = data;
+      cachedAt = Date.now();
+      writeCache(range, data);
+      wowStage = null;
+      redraw({ animateReveal: firstReal, stale: false });
+      hasRenderedReal = true;
+      scheduleNext(15000);
     } catch (err) {
       if (err instanceof AuthError) return route();
-      hdr.setTs(false);
+      if (destroyed || mySeq !== reqSeq || err.name === 'AbortError') return;
+      consecutiveFailures += 1;
+      const delay = backoffMs(consecutiveFailures);
+      const state = consecutiveFailures >= 2 ? 'offline' : 'reconnecting';
+      const nextRetryAt = Date.now() + delay;
+      const updateCountdown = () => {
+        const leftMs = Math.max(0, nextRetryAt - Date.now());
+        const sec = Math.ceil(leftMs / 1000);
+        const pct = delay > 0 ? Math.round((leftMs / delay) * 100) : 0;
+        hdr.setConnState(state, { retryInSec: sec });
+        if (lastData && lastData.checks?.length > 0) {
+          if (!body.querySelector('.banner')) redraw({ animateReveal: false, stale: true });
+          else body.classList.add('mon-stale');
+          connHud.setState({
+            state,
+            attempt: consecutiveFailures,
+            retryInSec: sec,
+            cachedAgeSec: cachedAt ? Math.round((Date.now() - cachedAt) / 1000) : null,
+            progressPct: pct,
+          });
+        } else {
+          connHud.setState({ state: 'online' });
+          showStage({
+            mode: state,
+            title: t('monOfflineTitle'),
+            subtitle: t('monOfflineSub'),
+            attempt: consecutiveFailures,
+            retryInSec: sec,
+            progressPct: pct,
+            showSkeleton: true,
+          });
+        }
+      };
+      clearTimeout(recoverHudTimer);
+      updateCountdown();
+      clearInterval(countdownTimer);
+      countdownTimer = setInterval(updateCountdown, 1000);
+      scheduleNext(delay);
     }
   }
 
@@ -1322,9 +1669,26 @@ function monitorView(projectId, hdr) {
     recheckBtn.disabled = true;
     recheckBtn.replaceChildren(icon('refresh', 'ico-sm spin'), t('recheck').replace(/^↻\s*/u, ''));
     try {
-      lastData = await api(`monitor/check?project=${encodeURIComponent(projectId)}&range=${encodeURIComponent(range)}`, { method: 'POST' });
-      redraw();
-      hdr.setTs(true);
+      const data = await api(
+        `monitor/check?project=${encodeURIComponent(projectId)}&range=${encodeURIComponent(range)}`,
+        { method: 'POST', timeoutMs: 20000 },
+      );
+      if (destroyed) return;
+      consecutiveFailures = 0;
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+      lastData = data;
+      cachedAt = Date.now();
+      writeCache(range, data);
+      wowStage = null;
+      redraw({ animateReveal: !hasRenderedReal, stale: false });
+      hasRenderedReal = true;
+      connHud.setState({ state: 'online' });
+      hdr.setConnState('online');
+      scheduleNext(15000);
+    } catch (err) {
+      if (err instanceof AuthError) return route();
+      showToast(err.message, 'bad');
     } finally {
       recheckBtn.disabled = false;
       recheckBtn.replaceChildren(icon('refresh', 'ico-sm'), t('recheck').replace(/^↻\s*/u, ''));
@@ -1333,8 +1697,16 @@ function monitorView(projectId, hdr) {
 
   drawRangeButtons();
   loadMon();
-  const timer = setInterval(loadMon, 15000);
-  return { el: root, destroy: () => clearInterval(timer) };
+  return {
+    el: root,
+    destroy() {
+      destroyed = true;
+      activeCtrl?.abort();
+      clearTimeout(pollTimer);
+      clearTimeout(recoverHudTimer);
+      clearInterval(countdownTimer);
+    },
+  };
 }
 
 function stepLogView(projectId, runId, initialStepIdx, hdr) {
@@ -1410,6 +1782,7 @@ function stepLogView(projectId, runId, initialStepIdx, hdr) {
   }
 
   refresh();
+  hdr.onRetry(refresh);
   return {
     el: root,
     destroy() {
@@ -1582,6 +1955,7 @@ function unitsView(projectId, hdr, initialTarget = null) {
 
       selectItem(startIdx, false);
       await refreshContent();
+      hdr.onRetry(refreshContent);
       timer = setInterval(refreshContent, 3000);
     } catch (err) {
       if (err instanceof AuthError) route();
@@ -2753,9 +3127,51 @@ function settingsView(hdr) {
 }
 
 let retryTimer = null;
+let bootCountdown = null;
+let bootFailures = 0;
+let bootStage = null;
+
+function handleBootFailure() {
+  bootFailures += 1;
+  const delay = backoffMs(bootFailures);
+  const mode = bootFailures >= 2 ? 'offline' : 'reconnecting';
+  const nextRetryAt = Date.now() + delay;
+  const tick = () => {
+    const leftMs = Math.max(0, nextRetryAt - Date.now());
+    const sec = Math.ceil(leftMs / 1000);
+    const pct = delay > 0 ? Math.round((leftMs / delay) * 100) : 0;
+    if (!bootStage || !app.contains(bootStage.el)) {
+      bootStage = createWowStage({
+        mode,
+        title: t('connBootTitle'),
+        subtitle: t('connBootSub'),
+        attempt: bootFailures,
+        retryInSec: sec,
+        showSkeleton: false,
+        onRetry: () => route(),
+      });
+      app.replaceChildren(bootStage.el);
+    } else {
+      bootStage.update({
+        mode,
+        title: t('connBootTitle'),
+        subtitle: t('connBootSub'),
+        attempt: bootFailures,
+        retryInSec: sec,
+        progressPct: pct,
+      });
+    }
+  };
+  tick();
+  clearInterval(bootCountdown);
+  bootCountdown = setInterval(tick, 1000);
+  retryTimer = setTimeout(route, delay);
+}
 
 async function route() {
   clearTimeout(retryTimer);
+  clearInterval(bootCountdown);
+  bootCountdown = null;
   view?.destroy();
   view = null;
   clearHeaderTimers();
@@ -2764,11 +3180,12 @@ async function route() {
   try {
     session = await api('session');
   } catch {
-    app.replaceChildren(h('p', { class: 'toast-error' }, t('failedLoad')));
-    retryTimer = setTimeout(route, 3000);
+    handleBootFailure();
     return;
   }
   if (!session.signedIn) {
+    bootFailures = 0;
+    bootStage = null;
     view = loginView();
     app.replaceChildren(view.el);
     return;
@@ -2778,10 +3195,11 @@ async function route() {
     meta = await api('meta');
     applyUiConfig(meta.ui);
   } catch {
-    app.replaceChildren(h('p', { class: 'toast-error' }, t('failedLoad')));
-    retryTimer = setTimeout(route, 3000);
+    handleBootFailure();
     return;
   }
+  bootFailures = 0;
+  bootStage = null;
 
   const hash = location.hash.replace(/^#/u, '') || '/';
   const defaultPid = meta.projects?.[0]?.id || 'default';
