@@ -223,7 +223,22 @@ function localizeDiagnosis(diag = {}) {
   return { ...diag, title, detail };
 }
 
-export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 'bars', animateReveal = false, stale = false } = {}) {
+export function renderMonitor(
+  container,
+  d,
+  {
+    stripMode = 'uptime',
+    vitalMode = 'bars',
+    animateReveal = false,
+    stale = false,
+    incScope = 'range',
+    incFilter = 'all',
+    incLimit = 10,
+    onIncScope = null,
+    onIncFilter = null,
+    onIncLimit = null,
+  } = {},
+) {
   container.classList.toggle('mon-stale', Boolean(stale));
   const revealCls = animateReveal ? ' mon-reveal' : '';
   const tickCls = !animateReveal && !stale ? ' mon-pulse-tick' : '';
@@ -347,14 +362,77 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
   );
 
   // Incidents
-  const incs = d.incidents || [];
+  const hasAllInc = Array.isArray(d.allIncidents);
+  const activeScope = incScope === 'all' && hasAllInc ? 'all' : 'range';
+  const baseIncs = activeScope === 'all' ? d.allIncidents : (d.incidents || []);
+  const filteredIncs =
+    incFilter === 'outage' ? baseIncs.filter((x) => !x.is_deploy) : incFilter === 'deploy' ? baseIncs.filter((x) => x.is_deploy) : baseIncs;
+  const visibleIncs = filteredIncs.slice(0, incLimit);
+
+  const scopeTabs = hasAllInc
+    ? h(
+        'div',
+        { class: 'seg-tabs mini' },
+        h(
+          'button',
+          { type: 'button', class: activeScope === 'range' ? 'active' : '', onclick: () => onIncScope?.('range') },
+          t('incScopeRange', d.range),
+        ),
+        h(
+          'button',
+          { type: 'button', class: activeScope === 'all' ? 'active' : '', onclick: () => onIncScope?.('all') },
+          `${t('incScopeAll')} (${d.allIncidents.length})`,
+        ),
+      )
+    : null;
+
+  const filterTabs = h(
+    'div',
+    { class: 'seg-tabs mini' },
+    ...[
+      ['all', t('incFilterAll')],
+      ['outage', t('incFilterOutage')],
+      ['deploy', t('incFilterDeploy')],
+    ].map(([k, lbl]) =>
+      h('button', { type: 'button', class: incFilter === k ? 'active' : '', onclick: () => onIncFilter?.(k) }, lbl),
+    ),
+  );
+
+  const incMoreBar =
+    filteredIncs.length > 10
+      ? h(
+          'div',
+          { class: 'inc-more' },
+          visibleIncs.length < filteredIncs.length
+            ? [
+                h(
+                  'button',
+                  { type: 'button', class: 'btn ghost', onclick: () => onIncLimit?.(incLimit + 20) },
+                  t('incShowMore', Math.min(20, filteredIncs.length - visibleIncs.length)),
+                ),
+                h(
+                  'button',
+                  { type: 'button', class: 'btn ghost', onclick: () => onIncLimit?.(filteredIncs.length) },
+                  t('incShowAll', filteredIncs.length),
+                ),
+              ]
+            : h('button', { type: 'button', class: 'btn ghost', onclick: () => onIncLimit?.(10) }, t('collapse')),
+        )
+      : null;
+
+  const scopeLabel = activeScope === 'all' ? t('incScopeAll') : d.range;
   const incBox = h(
     'section',
     { class: `inc-box${revealCls}` },
-    h('div', { class: 'grp-h' }, h('span', { class: 'k-ico' }, icon('alertTriangle', 'ico-sm'), `${t('incidentsFor')} ${d.range}`), h('span', null, String(incs.length))),
-    incs.length === 0
+    h(
+      'div',
+      { class: 'grp-h inc-head' },
+      h('span', { class: 'k-ico' }, icon('alertTriangle', 'ico-sm'), `${t('incidentsFor')} ${scopeLabel} (${filteredIncs.length})`),
+      h('div', { class: 'inc-controls' }, scopeTabs, filterTabs),
+    ),
+    visibleIncs.length === 0
       ? h('div', { class: 'dim small' }, t('noIncidents'))
-      : incs.map((x) => {
+      : visibleIncs.map((x) => {
           const bCls = x.is_deploy ? 'warn' : 'bad';
           const bTxt = x.ongoing ? t('ongoing') : x.is_deploy ? t('incDeploy') : t('incOutage');
           const tmTxt = x.ongoing ? `${fmtDateTime(x.start)} → …` : `${fmtDateTime(x.start)} – ${fmtTime(x.end)}`;
@@ -366,11 +444,12 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
             h(
               'div',
               null,
-              x.diagnosis,
+              localizeDiagnosis({ title: x.diagnosis }).title,
               (x.failed_labels || []).map((l) => h('span', { class: 'tag' }, l)),
             ),
           );
         }),
+    incMoreBar,
   );
 
   container.replaceChildren(banner, vitals, groups, incBox);

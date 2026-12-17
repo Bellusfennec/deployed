@@ -15,10 +15,13 @@ export const STATE_TO_CODE = { bad: 0, ok: 1, warn: 2, muted: 3 };
 export const CODE_TO_STATE = { 0: 'bad', 1: 'ok', 2: 'warn', 3: 'muted' };
 
 export const RANGES = {
+  '15m': [900, 30],
+  '30m': [1800, 60],
   '1h': [3600, 60],
   '6h': [21600, 72],
   '24h': [86400, 96],
   '7d': [604800, 84],
+  '30d': [2592000, 90],
 };
 
 export function shortErr(err) {
@@ -850,7 +853,7 @@ export class Monitor {
     };
 
     this.#samples.push(sample);
-    if (this.#samples.length > 25000) this.#samples.shift();
+    if (this.#samples.length > 100000) this.#samples.shift();
     this.#latest = { checks: allChecks, checksByProject, tlsByProject, host, diagByProject, diagGlobal, globalResults: globalResults.filter(Boolean) };
     this.#lastProbeAt = Date.now();
     this.#appendSample(sample);
@@ -1003,7 +1006,7 @@ export class Monitor {
         diagnosis: diag.title,
         is_deploy: inc.isDeploy,
       });
-      if (out.length >= 50) break;
+      if (out.length >= 250) break;
     }
     return out;
   }
@@ -1141,6 +1144,7 @@ export class Monitor {
       ts: now,
       projectId: pid,
       range: rangeKey,
+      retentionDays: this.#config.monitor?.retentionDays ?? 7,
       interval: this.#config.monitor?.intervalSec ?? 30,
       samples: inWindow.length,
       hasConfiguredChecks,
@@ -1155,6 +1159,7 @@ export class Monitor {
       host: this.#latest.host,
       hostSeries,
       incidents: this.#computeIncidents(inWindow, project, checks),
+      allIncidents: this.#computeIncidents(this.#samples, project, checks),
     };
   }
 

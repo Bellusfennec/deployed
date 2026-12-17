@@ -1421,12 +1421,16 @@ function deployView(projectId, routeRunId, hdr) {
 }
 
 function monitorView(projectId, hdr) {
+  const MON_RANGES = ['15m', '30m', '1h', '6h', '24h', '7d', '30d'];
   let range = storeGet('deployed.monRange') || '24h';
-  if (!['1h', '6h', '24h', '7d'].includes(range)) range = '24h';
+  if (!MON_RANGES.includes(range)) range = '24h';
   let stripMode = storeGet('deployed.monStripMode') || 'uptime';
   if (!['uptime', 'latency'].includes(stripMode)) stripMode = 'uptime';
   let vitalMode = storeGet('deployed.monVitalMode') || 'bars';
   if (!['bars', 'line'].includes(vitalMode)) vitalMode = 'bars';
+  let incScope = 'range';
+  let incFilter = 'all';
+  let incLimit = 10;
 
   const cacheKey = (r) => `deployed.monCache:${projectId}:${r}`;
   const readCache = (r) => {
@@ -1467,7 +1471,31 @@ function monitorView(projectId, hdr) {
   const root = h('main', null, ctrl, connHud.el, body);
 
   function redraw({ animateReveal = false, stale = false } = {}) {
-    if (lastData) renderMonitor(body, lastData, { stripMode, vitalMode, animateReveal, stale });
+    if (lastData) {
+      renderMonitor(body, lastData, {
+        stripMode,
+        vitalMode,
+        animateReveal,
+        stale,
+        incScope,
+        incFilter,
+        incLimit,
+        onIncScope: (s) => {
+          incScope = s;
+          incLimit = 10;
+          redraw({ stale: consecutiveFailures > 0 });
+        },
+        onIncFilter: (f) => {
+          incFilter = f;
+          incLimit = 10;
+          redraw({ stale: consecutiveFailures > 0 });
+        },
+        onIncLimit: (n) => {
+          incLimit = n;
+          redraw({ stale: consecutiveFailures > 0 });
+        },
+      });
+    }
   }
 
   function showStage({ mode, compact = true, title, subtitle, attempt = 0, retryInSec = null, progressPct = 100, showSkeleton = true, withRetry = true }) {
@@ -1516,7 +1544,7 @@ function monitorView(projectId, hdr) {
 
   function drawRangeButtons() {
     rngBox.replaceChildren(
-      ...['1h', '6h', '24h', '7d'].map((r) =>
+      ...MON_RANGES.map((r) =>
         h(
           'button',
           {

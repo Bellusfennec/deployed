@@ -258,6 +258,12 @@ describe('monitor probes and diagnosis', () => {
       const afterReload = await mon.getData({ projectId: 'demo', range: '1h' });
       assert.equal(afterReload.interval, 45);
       assert.equal(afterReload.hasConfiguredChecks, true);
+      assert.ok(Array.isArray(afterReload.allIncidents));
+
+      for (const r of ['15m', '30m', '30d']) {
+        const d = await mon.getData({ projectId: 'demo', range: r });
+        assert.equal(d.range, r);
+      }
     } finally {
       srv.close();
       rmSync(dir, { recursive: true, force: true });
