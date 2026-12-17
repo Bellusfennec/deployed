@@ -46,9 +46,15 @@ async function apiOnce(path, { method = 'GET', body, timeoutMs = 12000, signal }
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     if (response.status === 401 && path !== 'login') throw new AuthError();
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw Object.assign(new ApiError(data.error ?? response.statusText), { status: response.status });
-    return data;
+    if (!response.ok) {
+      const errData = await response.json().catch(() => ({}));
+      throw Object.assign(new ApiError(errData.error ?? response.statusText), { status: response.status });
+    }
+    try {
+      return await response.json();
+    } catch {
+      throw new ApiError('Invalid JSON response');
+    }
   } catch (err) {
     if (timedOut) throw new ApiError('Request timeout');
     throw err;
@@ -68,6 +74,7 @@ async function api(path, opts = {}) {
     const isTransient =
       err.name === 'TypeError'
       || err.message === 'Request timeout'
+      || err.message === 'Invalid JSON response'
       || err.status === 502
       || err.status === 503
       || err.status === 504;
@@ -638,9 +645,12 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     }
   }
 
+  let lastOnlineAt = Date.now();
+
   function setConnState(state, { retryInSec = null } = {}) {
     clearTimeout(recoverTimer);
     recoverTimer = null;
+    if (state === 'online') lastOnlineAt = Date.now();
     if (state === 'online' && (connState === 'reconnecting' || connState === 'offline')) {
       applyConnVisual('recovered');
       recoverTimer = setTimeout(() => {
@@ -656,7 +666,9 @@ function buildHeader({ projectId, activeTab, signedIn }) {
   };
   const onNetOffline = () => setConnState('offline');
   const onVisChange = () => {
-    if (!document.hidden && connState !== 'online') retryHandler?.();
+    if (!document.hidden && (connState !== 'online' || Date.now() - lastOnlineAt > 15000)) {
+      retryHandler?.();
+    }
   };
   window.addEventListener('online', onNetOnline);
   window.addEventListener('offline', onNetOffline);
@@ -1590,6 +1602,9 @@ function monitorView(projectId, hdr) {
         { signal: ctrlReq.signal },
       );
       if (destroyed || mySeq !== reqSeq) return;
+      if (!data || typeof data !== 'object' || !Array.isArray(data.checks)) {
+        throw new ApiError('Invalid monitor payload');
+      }
       const wasDisconnected = consecutiveFailures > 0;
       consecutiveFailures = 0;
       clearInterval(countdownTimer);
@@ -1603,20 +1618,24 @@ function monitorView(projectId, hdr) {
         connHud.setState({ state: 'online' });
       }
 
-      const hasAnyTelemetry = Boolean(data.checks?.length > 0 || data.host?.ram_pct != null || data.tls);
-      if (data.warmingUp && !hasRenderedReal && (!data.checks || data.checks.length === 0)) {
-        showStage({
-          compact: true,
-          mode: 'scanning',
-          title: t('monScanningTitle'),
-          subtitle: t('monScanningSub'),
-          showSkeleton: true,
-        });
+      const hasAnyTelemetry = Boolean(data.checks.length > 0 || data.host?.ram_pct != null || data.tls);
+      if (data.warmingUp && data.checks.length === 0) {
+        if (lastData && (lastData.checks?.length > 0 || lastData.host?.ram_pct != null || lastData.tls)) {
+          redraw({ animateReveal: false, stale: true });
+        } else if (!hasRenderedReal) {
+          showStage({
+            compact: true,
+            mode: 'scanning',
+            title: t('monScanningTitle'),
+            subtitle: t('monScanningSub'),
+            showSkeleton: true,
+          });
+        }
         scheduleNext(2500);
         return;
       }
 
-      if (!data.warmingUp && !data.hasConfiguredChecks && !hasAnyTelemetry) {
+      if (data.hasConfiguredChecks === false && data.warmingUp === false && !hasAnyTelemetry) {
         lastData = data;
         hasRenderedReal = false;
         showStage({
@@ -1641,7 +1660,7 @@ function monitorView(projectId, hdr) {
       scheduleNext(15000);
     } catch (err) {
       if (err instanceof AuthError) return route();
-      if (destroyed || mySeq !== reqSeq || err.name === 'AbortError') return;
+      if (destroyed || mySeq !== reqSeq || ctrlReq.signal.aborted) return;
       consecutiveFailures += 1;
       const delay = backoffMs(consecutiveFailures);
       const state = consecutiveFailures >= 2 ? 'offline' : 'reconnecting';
@@ -2579,15 +2598,37 @@ function settingsView(hdr) {
       value: String(mon.retentionDays ?? 7),
       oninput: (e) => { mon.retentionDays = Math.max(1, Number(e.target.value) || 7); },
     });
+    const projTlsWarnInputs = [];
+    const monTlsOverrideEl = h('small', { class: 'warn', hidden: true });
+    const syncMonTlsOverrideNote = () => {
+      const overrides = (rawCfg.projects || [])
+        .filter((p) => p.monitor?.tls && typeof p.monitor.tls === 'object' && p.monitor.tls.warnDays != null)
+        .map((p) => `${p.name || p.id} (${p.monitor.tls.warnDays}d)`);
+      monTlsOverrideEl.hidden = overrides.length === 0;
+      if (overrides.length > 0) monTlsOverrideEl.textContent = t('tlsOverrideHint', overrides.join(', '));
+    };
+    syncMonTlsOverrideNote();
+
     const onMonTlsWarn = (e) => {
       const raw = e.target.value.trim();
       if (raw === '') {
         delete mon.tlsWarnDays;
-        return;
+      } else {
+        const n = Number(raw);
+        if (Number.isInteger(n) && n >= 0) mon.tlsWarnDays = n;
+        else delete mon.tlsWarnDays;
       }
-      const n = Number(raw);
-      if (Number.isInteger(n) && n >= 0) mon.tlsWarnDays = n;
-      else delete mon.tlsWarnDays;
+      for (const p of rawCfg.projects || []) {
+        if (p.monitor?.tls && typeof p.monitor.tls === 'object' && p.monitor.tls.warnDays != null) {
+          delete p.monitor.tls.warnDays;
+          if (!p.monitor.tls.host && !p.monitor.tls.sni) delete p.monitor.tls;
+        }
+      }
+      for (const inp of projTlsWarnInputs) {
+        inp.value = '';
+        inp.placeholder = String(mon.tlsWarnDays ?? 14);
+      }
+      syncMonTlsOverrideNote();
     };
     const monTlsWarnIn = h('input', {
       type: 'number',
@@ -2799,7 +2840,7 @@ function settingsView(hdr) {
         { class: 'form-grid' },
         h('div', { class: 'form-row' }, h('label', null, t('monInterval')), monInt),
         h('div', { class: 'form-row' }, h('label', null, t('monRetentionDays')), monRetIn),
-        h('div', { class: 'form-row' }, h('label', null, t('monTlsWarnDays')), monTlsWarnIn),
+        h('div', { class: 'form-row' }, h('label', null, t('monTlsWarnDays')), monTlsWarnIn, monTlsOverrideEl),
       ),
       h(
         'div',
@@ -2974,20 +3015,24 @@ function settingsView(hdr) {
         if (raw === '') {
           delete tlsObj.warnDays;
           syncTls();
+          syncMonTlsOverrideNote();
           return;
         }
         const n = Number(raw);
         if (Number.isInteger(n) && n >= 0) tlsObj.warnDays = n;
         else delete tlsObj.warnDays;
         syncTls();
+        syncMonTlsOverrideNote();
       };
+      const projTlsWarnIn = h('input', { type: 'number', min: '0', value: tlsObj.warnDays ?? '', placeholder: String(mon.tlsWarnDays ?? 14), oninput: onProjTlsWarn, onchange: onProjTlsWarn });
+      projTlsWarnInputs.push(projTlsWarnIn);
       const tlsBox = h(
         'div',
         { class: 'form-grid' },
         h('div', { class: 'form-row' }, h('label', null, t('tlsHost')), h('input', { type: 'text', value: tlsObj.host || '', placeholder: t('tlsAutoHost'), oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.host = v; else delete tlsObj.host; syncTls(); } })),
         h('div', { class: 'form-row' }, h('label', null, t('tlsPort')), h('input', { type: 'number', value: String(tlsObj.port ?? 443), oninput: (e) => { tlsObj.port = Number(e.target.value) || 443; syncTls(); } })),
         h('div', { class: 'form-row' }, h('label', null, 'SNI (domain)'), h('input', { type: 'text', value: tlsObj.sni || '', placeholder: 'example.com', oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.sni = v; else delete tlsObj.sni; syncTls(); } })),
-        h('div', { class: 'form-row' }, h('label', null, t('tlsWarnDays')), h('input', { type: 'number', min: '0', value: tlsObj.warnDays ?? '', placeholder: String(mon.tlsWarnDays ?? 14), oninput: onProjTlsWarn, onchange: onProjTlsWarn })),
+        h('div', { class: 'form-row' }, h('label', null, t('tlsWarnDaysOverride')), projTlsWarnIn),
       );
 
       const rel = (p.release = p.release || {});

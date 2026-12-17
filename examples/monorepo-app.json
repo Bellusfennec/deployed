@@ -86,7 +86,7 @@
           { "id": "postgres", "label": "PostgreSQL", "type": "tcp", "host": "127.0.0.1", "port": 5432 },
           { "id": "dns_local", "label": "DNS (app.example.com)", "type": "dns", "host": "app.example.com" }
         ],
-        "tls": { "host": "app.example.com", "port": 443, "warnDays": 14 }
+        "tls": { "host": "app.example.com", "port": 443 }
       }
     }
   ]
