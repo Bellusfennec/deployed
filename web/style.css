@@ -1631,7 +1631,19 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   border-radius: var(--radius);
   margin-bottom: 4px;
   background: var(--surface);
-  overflow: hidden;
+}
+.log-step.open > .log-step-row,
+.log-step.open > .log-step-head {
+  position: sticky;
+  top: -6px;
+  z-index: 2;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.log-step.open > .log-step-body {
+  border-top: 0;
+  border-radius: 0 0 var(--radius) var(--radius);
 }
 .log-step.failed {
   border-color: color-mix(in srgb, var(--bad) 48%, var(--line));

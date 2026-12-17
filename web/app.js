@@ -777,7 +777,7 @@ function deployView(projectId, routeRunId, hdr) {
     logRules: meta?.ui?.logRules,
     foldLines: meta?.ui?.foldLines,
     foldShow: meta?.ui?.foldShow,
-    defaultExpanded: true,
+    onModeChange: () => syncPipeVisibility(),
     onToggleExpand: () => {
       logExpanded = !logExpanded;
       logView.setExpanded(logExpanded);
@@ -1940,7 +1940,6 @@ function unitsView(projectId, hdr, initialTarget = null) {
     logRules: meta?.ui?.logRules,
     foldLines: meta?.ui?.foldLines,
     foldShow: meta?.ui?.foldShow,
-    defaultExpanded: true,
     onToggleExpand: () => {
       logExpanded = !logExpanded;
       logView.setExpanded(logExpanded);
