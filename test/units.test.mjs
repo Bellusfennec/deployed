@@ -227,7 +227,24 @@ describe('health', () => {
     const logged = [];
     const outcome = await waitHealthy(spec, { log: (l) => logged.push(l), probeFn: async () => answers.shift() });
     assert.equal(outcome.ok, true);
-    assert.deepEqual(logged, ['waiting: no']);
+    assert.equal(logged.length, 2);
+    assert.equal(logged[0], 'waiting: no');
+    assert.match(logged[1], /^healthy: HTTP 200 \(4 attempt\(s\), /u);
+  });
+  it('falls back between 127.0.0.1 and [::1] on ECONNREFUSED', async () => {
+    const seen = [];
+    const res = await probe(
+      { url: 'http://127.0.0.1:8888/status', status: 200 },
+      async (url) => {
+        seen.push(url);
+        if (url.includes('127.0.0.1')) {
+          throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+        }
+        return new Response('ok', { status: 200 });
+      },
+    );
+    assert.equal(res, null);
+    assert.deepEqual(seen, ['http://127.0.0.1:8888/status', 'http://[::1]:8888/status']);
   });
   it('gives up after the time and says why', async () => {
     const outcome = await waitHealthy({ ...spec, timeoutSec: 0.05 }, { log: () => {}, probeFn: async () => 'down' });

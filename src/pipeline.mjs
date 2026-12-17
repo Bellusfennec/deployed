@@ -15,6 +15,7 @@ import {
   switchLink,
 } from './release-fs.mjs';
 import { runCommand } from './runner.mjs';
+import { getUnitJournal, getUnitStatus } from './units.mjs';
 
 export class StepFailure extends Error {
   constructor(message, exitCode = null) {
@@ -158,6 +159,24 @@ class Execution {
     await this.run.setHealthAttempts(outcome.attempts);
     if (outcome.cancelled) throw new Cancelled();
     if (!outcome.ok) {
+      if (this.project.primaryUnit) {
+        const rawUnit = this.project.primaryUnit.trim();
+        const unit = rawUnit.endsWith('.service') ? rawUnit : `${rawUnit}.service`;
+        try {
+          const st = await getUnitStatus(unit);
+          if (st && !st.error) {
+            const restarts = st.restarts != null ? ` (restarts: ${st.restarts})` : '';
+            this.run.log(`unit ${unit}: ${st.active}/${st.sub}${restarts}`);
+          }
+        } catch { /* ignore */ }
+        try {
+          const j = await getUnitJournal(unit, { lines: 15 });
+          if (j && j.trim()) {
+            this.run.log(`--- last ${unit} journal ---`);
+            for (const line of j.trim().split(/\r?\n/u)) this.run.log(line);
+          }
+        } catch { /* ignore */ }
+      }
       const err = new StepFailure(outcome.reason);
       err.isHealth = true;
       throw err;
