@@ -272,12 +272,27 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
   const tlsCardCls = tls?.state === 'bad' ? 'vcard tls-bad' : tls?.state === 'warn' ? 'vcard tls-warn' : 'vcard';
   const tlsVal = !tls ? '—' : tls.days != null ? `${tls.days}d` : 'err';
   const tlsSub = !tls ? 'n/a' : tls.error ? tls.error : tls.expires ? `→ ${tls.expires}` : '';
+  const tlsBadge =
+    tls?.state === 'warn'
+      ? h('span', { class: 'badge warn tls-badge' }, t('tlsExpiringSoon'))
+      : tls?.state === 'bad' && tls?.days != null && tls.days < 0
+        ? h('span', { class: 'badge bad tls-badge' }, t('tlsExpired'))
+        : null;
+  const tlsPct = !tls || tls.days == null ? 0 : Math.max(4, Math.min(100, Math.round((tls.days / 90) * 100)));
+  const tlsWarnHint = tls?.warnDays === 0 ? t('tlsWarnOff') : tls?.warnDays != null ? `warn ≤ ${tls.warnDays}d` : '';
+  const tlsTitle = [tls?.cn, tlsWarnHint].filter(Boolean).join(' · ');
   const tlsCard = h(
     'div',
-    { class: tlsCardCls },
+    { class: tlsCardCls, title: tlsTitle },
     h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon(tls?.state === 'bad' || tls?.state === 'warn' ? 'shieldAlert' : 'shieldCheck', 'ico-sm'), t('tlsCert')), h('span', null, tls?.issuer || '')),
-    h('div', { class: `v ${tlsCls}` }, h('i', { class: `dot ${tlsCls}` }), tlsVal, h('small', null, tlsSub)),
-    h('div', { class: 'diag-sub', title: tls?.cn || '' }, tls?.cn || ''),
+    h('div', { class: `v ${tlsCls}` }, h('i', { class: `dot ${tlsCls}${tls?.state === 'bad' || tls?.state === 'warn' ? ' pulse' : ''}` }), tlsVal, tlsBadge, h('small', null, tlsSub)),
+    tls
+      ? svgEl('svg', { class: 'pbar-svg', viewBox: '0 0 100 6', preserveAspectRatio: 'none', 'aria-hidden': 'true' }, [
+          svgEl('rect', { class: 'pbar-track', x: 0, y: 0, width: 100, height: 6, rx: 3 }),
+          svgEl('rect', { class: `pbar-fill ${tlsCls}`, x: 0, y: 0, width: tlsPct, height: 6, rx: 3 }),
+        ])
+      : h('div', { class: 'diag-sub' }, '—'),
+    h('div', { class: 'diag-sub' }, tls?.cn || ''),
   );
   const vitals = h('section', { class: `vitals${revealCls}` }, cpuCard, ramCard, diskCard, tlsCard);
 

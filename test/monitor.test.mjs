@@ -118,6 +118,46 @@ describe('monitor probes and diagnosis', () => {
     assert.equal(tlsWarn.level, 'warn');
     assert.match(tlsWarn.title, /TLS/);
 
+    // TLS warn disabled with warnDays: 0 (valid cert -> ok, expired -> bad)
+    const tlsOffProj = { ...project, monitor: { ...project.monitor, tls: { host: 'app.example.com', warnDays: 0 } } };
+    const tlsOffOk = diagnose({
+      checksById: { unit: { state: 'ok' }, local: { state: 'ok' }, pub: { state: 'ok' }, db: { state: 'ok' } },
+      project: tlsOffProj,
+      globalConfig,
+      tls: { days: 5, expires: '2026-12-20', cn: 'app.example.com' },
+    });
+    assert.equal(tlsOffOk.level, 'ok');
+
+    // TLS warnDays: 30 triggers warn for 20-day cert
+    const tls30Proj = { ...project, monitor: { ...project.monitor, tls: { host: 'app.example.com', warnDays: 30 } } };
+    const tls30Warn = diagnose({
+      checksById: { unit: { state: 'ok' }, local: { state: 'ok' }, pub: { state: 'ok' }, db: { state: 'ok' } },
+      project: tls30Proj,
+      globalConfig,
+      tls: { days: 20, expires: '2027-01-06', cn: 'app.example.com' },
+    });
+    assert.equal(tls30Warn.level, 'warn');
+
+    // Auto-inferred TLS host when only warnDays is configured
+    const normCfg = normalizeConfig({
+      auth: false,
+      monitor: { tlsWarnDays: 0 },
+      projects: [{
+        id: 'app',
+        repo: 'https://example.com/repo.git',
+        strategy: 'command',
+        workdir: '/tmp',
+        steps: [{ name: 'ok', run: 'echo ok' }],
+        monitor: {
+          chain: [{ id: 'pub', label: 'pub', type: 'http', url: 'https://app.example.com/' }],
+          tls: { warnDays: 30 },
+        },
+      }],
+    }, '/tmp');
+    assert.equal(normCfg.monitor.tlsWarnDays, 0);
+    assert.equal(normCfg.projects[0].monitor.tls.host, 'app.example.com');
+    assert.equal(normCfg.projects[0].monitor.tls.warnDays, 30);
+
     // All OK
     const ok = diagnose({
       checksById: {

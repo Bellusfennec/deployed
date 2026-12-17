@@ -632,17 +632,53 @@ export class Monitor {
     this.#timer = null;
   }
 
+  #effectiveTls(pid, rawTls) {
+    if (!rawTls) return null;
+    const project = pid ? this.#config.projects.find((p) => p.id === pid) ?? null : null;
+    const warnDays = project?.monitor?.tls?.warnDays ?? this.#config.monitor?.tlsWarnDays ?? 14;
+    if (rawTls.days == null) return { ...rawTls, warnDays };
+    const state = rawTls.days < 0 ? 'bad' : warnDays > 0 && rawTls.days <= warnDays ? 'warn' : 'ok';
+    return { ...rawTls, warnDays, state };
+  }
+
   reloadConfig(newConfig) {
     const wasEnabled = this.#config.monitor?.enabled;
     this.#config = newConfig;
+    const mon = newConfig.monitor ?? {};
+    const globalById = Object.fromEntries((this.#latest.globalResults ?? []).map((r) => [r.id, r]));
+    for (const p of newConfig.projects ?? []) {
+      const rawTls = this.#latest.tlsByProject[p.id];
+      const effTls = this.#effectiveTls(p.id, rawTls);
+      if (effTls) this.#latest.tlsByProject[p.id] = effTls;
+      const combined = this.#latest.checksByProject[p.id] ?? [];
+      if (combined.length > 0 || effTls) {
+        const byRaw = { ...globalById };
+        for (const r of combined) byRaw[r.rawId] = r;
+        this.#latest.diagByProject[p.id] = diagnose({
+          checksById: byRaw,
+          project: p,
+          globalConfig: mon,
+          tls: effTls,
+          host: this.#latest.host,
+        });
+      }
+    }
+    if (this.#latest.globalResults?.length) {
+      this.#latest.diagGlobal = diagnose({
+        checksById: globalById,
+        project: null,
+        globalConfig: mon,
+        tls: null,
+        host: this.#latest.host,
+      });
+    }
     if (!newConfig.monitor?.enabled) {
       clearTimeout(this.#timer);
       this.#timer = null;
     } else if (!wasEnabled && !this.#stopped) {
       this.#loop();
     } else if (!this.#stopped) {
-      const missingProject = (newConfig.projects ?? []).some((p) => !this.#latest.checksByProject[p.id]);
-      if (missingProject) this.probeOnce().catch(() => {});
+      this.probeOnce().catch(() => {});
     }
   }
 
@@ -1104,7 +1140,7 @@ export class Monitor {
       groups,
       checks,
       series,
-      tls: pid ? this.#latest.tlsByProject[pid] ?? null : null,
+      tls: pid ? this.#effectiveTls(pid, this.#latest.tlsByProject[pid]) : null,
       host: this.#latest.host,
       hostSeries,
       incidents: this.#computeIncidents(inWindow, project, checks),

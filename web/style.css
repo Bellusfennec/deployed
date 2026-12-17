@@ -555,9 +555,9 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   min-width: 0;
   max-width: 100%;
 }
-.banner.ok { border-color: rgba(63, 185, 80, .35); }
-.banner.warn { border-color: rgba(210, 153, 34, .45); }
-.banner.bad { border-color: rgba(248, 81, 73, .5); background: rgba(248, 81, 73, .05); }
+.banner.ok { border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
+.banner.warn { border-color: color-mix(in srgb, var(--warn) 50%, var(--line)); background: color-mix(in srgb, var(--warn) 6%, transparent); }
+.banner.bad { border-color: color-mix(in srgb, var(--bad) 55%, var(--line)); background: color-mix(in srgb, var(--bad) 6%, transparent); }
 .diag-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }
 .diag-title { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .diag-sub { color: var(--mute); font-size: 12px; overflow-wrap: anywhere; }
@@ -643,8 +643,8 @@ tr.selected { background: rgba(88, 166, 255, .1); }
 .inc-tm { color: var(--mute); white-space: nowrap; }
 .inc-dur { white-space: nowrap; }
 .badge { display: inline-block; padding: 0 5px; border-radius: 3px; font-size: 11px; margin-right: 6px; }
-.badge.bad { background: rgba(248, 81, 73, .18); color: var(--bad); }
-.badge.warn { background: rgba(210, 153, 34, .18); color: var(--warn); }
+.badge.bad { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
+.badge.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
 .tag { display: inline-block; padding: 0 5px; border: 1px solid var(--line); border-radius: 3px; color: var(--mute); font-size: 11px; margin-left: 4px; }
 
 /* Settings / Login / Errors */
@@ -695,6 +695,47 @@ tr.selected { background: rgba(88, 166, 255, .1); }
 @media (max-width: 700px) { .step-row, .mini-row, .mini-row.narrow { grid-template-columns: 1fr; } }
 .color-pick { display: inline-flex; align-items: center; gap: 8px; }
 .color-pick input[type='color'] { width: 32px; height: 26px; padding: 1px; cursor: pointer; }
+.color-palette {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.color-palette-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  margin-right: 4px;
+}
+.color-palette-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.color-palette-item label {
+  font-size: 11px;
+  color: var(--mute);
+}
+.pbar-svg {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin: 6px 0 4px;
+}
+.pbar-track { fill: var(--line); }
+.pbar-fill { fill: var(--acc); transition: width .35s ease; }
+.pbar-fill.ok { fill: var(--ok); }
+.pbar-fill.warn { fill: var(--warn); }
+.pbar-fill.bad { fill: var(--bad); }
+.pbar-fill.muted { fill: var(--dim); }
+.tls-badge { margin-left: 8px; vertical-align: 2px; }
 
 /* Top 2px live deploy progress bar */
 .top-progress {
@@ -785,7 +826,7 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   .conn-beacon::after, .conn-eq i, .conn-pill.is-recovered, .conn-hud-laser, .ecg-pulse,
   .orbit-cw, .orbit-ccw, .radar-sweep, .sat-orbit, .sonar-ring, .radar-core,
   .wave-path, .wow-skel-card::after, .wow-skel-group::after,
-  .mon-reveal, .mon-pulse-tick, .conn-hud {
+  .mon-reveal, .mon-pulse-tick, .conn-hud, .vcard.tls-warn, .vcard.tls-bad {
     animation: none !important;
   }
   * { transition: none !important; }
@@ -961,32 +1002,32 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   transition: border-color .25s ease, color .25s ease, background .25s ease, box-shadow .25s ease;
 }
 .conn-pill.is-online {
-  border-color: rgba(63, 185, 80, .28);
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--line));
 }
 .conn-pill.is-reconnecting {
   cursor: pointer;
   color: var(--warn);
-  border-color: rgba(210, 153, 34, .55);
-  background: rgba(210, 153, 34, .1);
-  box-shadow: 0 0 12px rgba(210, 153, 34, .16);
+  border-color: color-mix(in srgb, var(--warn) 58%, var(--line));
+  background: color-mix(in srgb, var(--warn) 11%, transparent);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--warn) 18%, transparent);
 }
 .conn-pill.is-offline {
   cursor: pointer;
   color: var(--bad);
-  border-color: rgba(248, 81, 73, .6);
-  background: rgba(248, 81, 73, .12);
-  box-shadow: 0 0 14px rgba(248, 81, 73, .2);
+  border-color: color-mix(in srgb, var(--bad) 62%, var(--line));
+  background: color-mix(in srgb, var(--bad) 12%, transparent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--bad) 22%, transparent);
 }
 .conn-pill.is-recovered {
   color: var(--ok);
-  border-color: rgba(63, 185, 80, .65);
-  background: rgba(63, 185, 80, .14);
+  border-color: color-mix(in srgb, var(--ok) 65%, var(--line));
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
   animation: conn-recover 1.4s ease-out;
 }
 @keyframes conn-recover {
-  0% { box-shadow: 0 0 0 0 rgba(63, 185, 80, .55); }
-  55% { box-shadow: 0 0 18px 4px rgba(63, 185, 80, .25); }
-  100% { box-shadow: 0 0 0 0 rgba(63, 185, 80, 0); }
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 55%, transparent); }
+  55% { box-shadow: 0 0 18px 4px color-mix(in srgb, var(--ok) 25%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
 }
 
 .conn-beacon {
@@ -1056,18 +1097,18 @@ tr.selected { background: rgba(88, 166, 255, .1); }
 }
 .conn-hud.state-reconnecting {
   color: var(--warn);
-  border-color: rgba(210, 153, 34, .5);
-  background: linear-gradient(180deg, rgba(210, 153, 34, .1) 0%, var(--surface) 100%);
+  border-color: color-mix(in srgb, var(--warn) 52%, var(--line));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--warn) 12%, var(--surface)) 0%, color-mix(in srgb, var(--surface) 92%, transparent) 100%);
 }
 .conn-hud.state-offline {
   color: var(--bad);
-  border-color: rgba(248, 81, 73, .55);
-  background: linear-gradient(180deg, rgba(248, 81, 73, .11) 0%, var(--surface) 100%);
+  border-color: color-mix(in srgb, var(--bad) 58%, var(--line));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bad) 12%, var(--surface)) 0%, color-mix(in srgb, var(--surface) 92%, transparent) 100%);
 }
 .conn-hud.state-recovered {
   color: var(--ok);
-  border-color: rgba(63, 185, 80, .55);
-  background: linear-gradient(180deg, rgba(63, 185, 80, .12) 0%, var(--surface) 100%);
+  border-color: color-mix(in srgb, var(--ok) 58%, var(--line));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ok) 12%, var(--surface)) 0%, color-mix(in srgb, var(--surface) 92%, transparent) 100%);
 }
 .conn-hud-laser {
   position: absolute;
@@ -1229,14 +1270,24 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .vcard.tls-warn {
-  border-color: color-mix(in srgb, var(--warn) 48%, var(--line));
-  background: linear-gradient(180deg, color-mix(in srgb, var(--warn) 10%, var(--surface)) 0%, var(--surface) 100%);
-  box-shadow: 0 0 16px color-mix(in srgb, var(--warn) 14%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 52%, var(--line));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--warn) 11%, var(--surface)) 0%, var(--surface) 100%);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--warn) 16%, transparent);
+  animation: tls-warn-pulse 2.8s ease-in-out infinite;
 }
 .vcard.tls-bad {
-  border-color: color-mix(in srgb, var(--bad) 55%, var(--line));
-  background: linear-gradient(180deg, color-mix(in srgb, var(--bad) 12%, var(--surface)) 0%, var(--surface) 100%);
-  box-shadow: 0 0 18px color-mix(in srgb, var(--bad) 18%, transparent);
+  border-color: color-mix(in srgb, var(--bad) 58%, var(--line));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bad) 13%, var(--surface)) 0%, var(--surface) 100%);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--bad) 20%, transparent);
+  animation: tls-bad-pulse 2.2s ease-in-out infinite;
+}
+@keyframes tls-warn-pulse {
+  0%, 100% { box-shadow: 0 0 12px color-mix(in srgb, var(--warn) 12%, transparent); }
+  50% { box-shadow: 0 0 22px color-mix(in srgb, var(--warn) 26%, transparent); }
+}
+@keyframes tls-bad-pulse {
+  0%, 100% { box-shadow: 0 0 14px color-mix(in srgb, var(--bad) 16%, transparent); }
+  50% { box-shadow: 0 0 24px color-mix(in srgb, var(--bad) 30%, transparent); }
 }
 .wow-stage.mode-scanning { color: var(--acc); }
 .wow-stage.mode-reconnecting { color: var(--warn); }

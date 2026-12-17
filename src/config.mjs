@@ -189,34 +189,37 @@ function normalizeProjectMonitor(raw, where, problems) {
   }
   const chain = normalizeChecks(raw.chain, `${where}.chain`, problems);
   const dependencies = normalizeChecks(raw.dependencies, `${where}.dependencies`, problems);
+  let inferredTls = null;
+  for (let i = chain.length - 1; i >= 0; i--) {
+    if (chain[i].type === 'http' && chain[i].url?.startsWith('https://')) {
+      try {
+        const u = new URL(chain[i].url);
+        inferredTls = {
+          host: u.hostname,
+          port: u.port ? Number(u.port) : 443,
+          sni: chain[i].sni || chain[i].hostHeader || undefined,
+        };
+        break;
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
   let tls = null;
   if (isObject(raw.tls)) {
-    if (!isText(raw.tls.host)) problems.push(`${where}.tls.host: required`);
+    const host = isText(raw.tls.host) ? raw.tls.host.trim() : inferredTls?.host;
+    if (!host) problems.push(`${where}.tls.host: required`);
     else {
       tls = {
-        host: raw.tls.host.trim(),
-        port: Number.isInteger(raw.tls.port) ? raw.tls.port : 443,
-        sni: isText(raw.tls.sni) ? raw.tls.sni.trim() : undefined,
+        host,
+        port: Number.isInteger(raw.tls.port) ? raw.tls.port : (inferredTls?.port ?? 443),
+        sni: isText(raw.tls.sni) ? raw.tls.sni.trim() : inferredTls?.sni,
         warnDays: Number.isInteger(raw.tls.warnDays) && raw.tls.warnDays >= 0 ? raw.tls.warnDays : undefined,
       };
     }
   } else if (raw.tls !== false) {
-    // Auto-infer TLS target from the last https:// check in chain
-    for (let i = chain.length - 1; i >= 0; i--) {
-      if (chain[i].type === 'http' && chain[i].url?.startsWith('https://')) {
-        try {
-          const u = new URL(chain[i].url);
-          tls = {
-            host: u.hostname,
-            port: u.port ? Number(u.port) : 443,
-            sni: chain[i].sni || chain[i].hostHeader || undefined,
-          };
-          break;
-        } catch {
-          /* ignore */
-        }
-      }
-    }
+    tls = inferredTls;
   }
   const diagnosisRules = [];
   if (raw.diagnosisRules !== undefined) {

@@ -2581,10 +2581,17 @@ function settingsView(hdr) {
     const monTlsWarnIn = h('input', {
       type: 'number',
       min: '0',
-      value: String(mon.tlsWarnDays ?? 14),
+      placeholder: '14',
+      value: mon.tlsWarnDays != null ? String(mon.tlsWarnDays) : '',
       oninput: (e) => {
-        const n = Number(e.target.value);
-        mon.tlsWarnDays = Number.isInteger(n) && n >= 0 ? n : 14;
+        const raw = e.target.value.trim();
+        if (raw === '') {
+          delete mon.tlsWarnDays;
+          return;
+        }
+        const n = Number(raw);
+        if (Number.isInteger(n) && n >= 0) mon.tlsWarnDays = n;
+        else delete mon.tlsWarnDays;
       },
     });
     const monGw = (mon.gateway = mon.gateway || {});
@@ -2734,6 +2741,17 @@ function settingsView(hdr) {
     };
     drawGlobalLogs();
 
+    const colorPalette = h(
+      'div',
+      { class: 'color-palette' },
+      h('span', { class: 'color-palette-lbl' }, icon('palette', 'ico-sm'), t('themeColors')),
+      h('div', { class: 'color-palette-item' }, h('label', null, t('accentColor')), accField.el),
+      h('div', { class: 'color-palette-item' }, h('label', null, t('okColor')), okField.el),
+      h('div', { class: 'color-palette-item' }, h('label', null, t('warnColor')), warnField.el),
+      h('div', { class: 'color-palette-item' }, h('label', null, t('badColor')), badField.el),
+      resetColorsBtn,
+    );
+
     const serverCard = h(
       'section',
       { class: 'form-card' },
@@ -2744,10 +2762,6 @@ function settingsView(hdr) {
         h('div', { class: 'form-row' }, h('label', null, t('uiTitleLabel')), titleIn),
         h('div', { class: 'form-row' }, h('label', null, t('uiThemeDefault')), themeSel),
         h('div', { class: 'form-row' }, h('label', null, t('defaultLang')), langCfgSel),
-        h('div', { class: 'form-row' }, h('label', null, t('accentColor')), accField.el),
-        h('div', { class: 'form-row' }, h('label', null, t('okColor')), okField.el),
-        h('div', { class: 'form-row' }, h('label', null, t('warnColor')), warnField.el),
-        h('div', { class: 'form-row' }, h('label', null, t('badColor')), badField.el),
         h('div', { class: 'form-row' }, h('label', null, t('timezone')), tzCfg),
         h('div', { class: 'form-row' }, h('label', null, t('authMode')), authSel),
         h('div', { class: 'form-row' }, h('label', null, t('serverHost')), listenHostIn),
@@ -2761,13 +2775,13 @@ function settingsView(hdr) {
         h('div', { class: 'form-row' }, h('label', null, t('customCss')), customCssIn),
         h('div', { class: 'form-row span-2' }, h('label', null, t('allowedHosts')), hostsIn),
       ),
+      colorPalette,
       h(
         'div',
         { class: 'prefs-row' },
         h('label', { class: 'form-check' }, trustProxyIn, t('trustProxy')),
         h('label', { class: 'form-check' }, autoRel, t('autoReload')),
         h('label', { class: 'form-check' }, webUp, t('webUpdate')),
-        resetColorsBtn,
       ),
       subSection(t('linksSection'), (ui.links || []).length, linksBox),
       subSection(t('logRulesSection'), (ui.logRules || []).length, rulesBox),
@@ -2946,15 +2960,19 @@ function settingsView(hdr) {
       drawProjLogs();
 
       const pMon = (p.monitor = p.monitor || {});
-      const pTls = (pMon.tls && typeof pMon.tls === 'object' ? pMon.tls : null);
-      const tlsObj = pTls || { host: '', port: 443 };
+      const pTls = (pMon.tls && typeof pMon.tls === 'object' ? { ...pMon.tls } : null);
+      const tlsObj = pTls || { port: 443 };
+      const syncTls = () => {
+        if (tlsObj.host || tlsObj.sni || tlsObj.warnDays !== undefined) pMon.tls = tlsObj;
+        else delete pMon.tls;
+      };
       const tlsBox = h(
         'div',
         { class: 'form-grid' },
-        h('div', { class: 'form-row' }, h('label', null, t('tlsHost')), h('input', { type: 'text', value: tlsObj.host || '', placeholder: 'example.com', oninput: (e) => { const v = e.target.value.trim(); if (v) { tlsObj.host = v; pMon.tls = tlsObj; } else delete pMon.tls; } })),
-        h('div', { class: 'form-row' }, h('label', null, t('tlsPort')), h('input', { type: 'number', value: String(tlsObj.port ?? 443), oninput: (e) => { tlsObj.port = Number(e.target.value) || 443; if (tlsObj.host) pMon.tls = tlsObj; } })),
-        h('div', { class: 'form-row' }, h('label', null, 'SNI (domain)'), h('input', { type: 'text', value: tlsObj.sni || '', placeholder: 'ischools.zarnitza.tech', oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.sni = v; else delete tlsObj.sni; if (tlsObj.host) pMon.tls = tlsObj; } })),
-        h('div', { class: 'form-row' }, h('label', null, t('tlsWarnDays')), h('input', { type: 'number', min: '0', value: tlsObj.warnDays ?? '', placeholder: '14', oninput: (e) => { const raw = e.target.value.trim(); if (raw === '') { delete tlsObj.warnDays; return; } const n = Number(raw); if (Number.isInteger(n) && n >= 0) { tlsObj.warnDays = n; if (tlsObj.host) pMon.tls = tlsObj; } else delete tlsObj.warnDays; } })),
+        h('div', { class: 'form-row' }, h('label', null, t('tlsHost')), h('input', { type: 'text', value: tlsObj.host || '', placeholder: t('tlsAutoHost'), oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.host = v; else delete tlsObj.host; syncTls(); } })),
+        h('div', { class: 'form-row' }, h('label', null, t('tlsPort')), h('input', { type: 'number', value: String(tlsObj.port ?? 443), oninput: (e) => { tlsObj.port = Number(e.target.value) || 443; syncTls(); } })),
+        h('div', { class: 'form-row' }, h('label', null, 'SNI (domain)'), h('input', { type: 'text', value: tlsObj.sni || '', placeholder: 'example.com', oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.sni = v; else delete tlsObj.sni; syncTls(); } })),
+        h('div', { class: 'form-row' }, h('label', null, t('tlsWarnDays')), h('input', { type: 'number', min: '0', value: tlsObj.warnDays ?? '', placeholder: String(mon.tlsWarnDays ?? 14), oninput: (e) => { const raw = e.target.value.trim(); if (raw === '') { delete tlsObj.warnDays; syncTls(); return; } const n = Number(raw); if (Number.isInteger(n) && n >= 0) tlsObj.warnDays = n; else delete tlsObj.warnDays; syncTls(); } })),
       );
 
       const rel = (p.release = p.release || {});
@@ -3051,7 +3069,7 @@ function settingsView(hdr) {
         subSection(t('logsSection'), Object.keys(p.logs || {}).length, pLogsBox),
         renderCheckList(pMon, 'chain', t('monitorChainSection')),
         renderCheckList(pMon, 'dependencies', t('depsSection')),
-        subSection(t('tlsSection'), tlsObj.host ? 1 : 0, tlsBox),
+        subSection(t('tlsSection'), (tlsObj.host || tlsObj.warnDays !== undefined) ? 1 : 0, tlsBox),
       );
     });
 
@@ -3120,6 +3138,14 @@ function settingsView(hdr) {
       rawCfg = parsed;
       editor.value = JSON.stringify(parsed, null, 2);
       setDirty(false);
+      try {
+        for (let i = sessionStorage.length - 1; i >= 0; i--) {
+          const k = sessionStorage.key(i);
+          if (k?.startsWith('deployed.monCache:')) sessionStorage.removeItem(k);
+        }
+      } catch {
+        /* ignore */
+      }
       meta = await api('meta');
       setTimezone(parsed.ui?.timezone || 'local');
       applyUiConfig(meta.ui);
