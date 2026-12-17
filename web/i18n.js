@@ -317,6 +317,7 @@ const DICT = {
     incFilterDeploy: 'deploys',
     incShowMore: (n) => `▾ show more (${n})`,
     incShowAll: (n) => `show all (${n})`,
+    incidentsAllTitle: 'Incidents · all history',
   },
   ru: {
     title: 'Деплои',
@@ -636,6 +637,7 @@ const DICT = {
     incFilterDeploy: 'деплои',
     incShowMore: (n) => `▾ показать ещё (${n})`,
     incShowAll: (n) => `показать все (${n})`,
+    incidentsAllTitle: 'Инциденты · вся история',
   },
 };
 

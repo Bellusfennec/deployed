@@ -420,14 +420,14 @@ export function renderMonitor(
         )
       : null;
 
-  const scopeLabel = activeScope === 'all' ? t('incScopeAll') : d.range;
+  const incTitle = activeScope === 'all' ? t('incidentsAllTitle') : `${t('incidentsFor')} ${d.range}`;
   const incBox = h(
     'section',
     { class: `inc-box${revealCls}` },
     h(
       'div',
       { class: 'grp-h inc-head' },
-      h('span', { class: 'k-ico' }, icon('alertTriangle', 'ico-sm'), `${t('incidentsFor')} ${scopeLabel} (${filteredIncs.length})`),
+      h('span', { class: 'k-ico' }, icon('alertTriangle', 'ico-sm'), `${incTitle} (${filteredIncs.length})`),
       h('div', { class: 'inc-controls' }, scopeTabs, filterTabs),
     ),
     visibleIncs.length === 0

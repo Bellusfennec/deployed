@@ -87,19 +87,37 @@ async function api(path, opts = {}) {
 
 const app = document.getElementById('app');
 
-function setTabStatus(state, projectName = '') {
+const tabStatus = { deployState: 'idle', projectName: '', monLevel: 'ok' };
+
+function syncTabVisual() {
   const baseTitle = meta?.ui?.title || 'deployed';
-  const prefix = state === 'running' ? '⏳ ' : state === 'success' ? '✓ ' : state === 'failed' ? '✕ ' : '';
-  document.title = prefix ? `${prefix}${projectName ? `${projectName} · ` : ''}${baseTitle}` : baseTitle;
+  const busy = tabStatus.deployState === 'running';
+  const isBad = tabStatus.deployState === 'failed' || tabStatus.monLevel === 'bad';
+  const isOk = tabStatus.deployState === 'success';
+  const prefix = busy ? '⏳ ' : isOk ? '✓ ' : isBad ? '✕ ' : '';
+  const proj = tabStatus.projectName || currentProjectId || '';
+  document.title = prefix ? `${prefix}${proj ? `${proj} · ` : ''}${baseTitle}` : `${proj ? `${proj} · ` : ''}${baseTitle}`;
+
+  const color = busy ? '#58a6ff' : tabStatus.deployState === 'failed' || tabStatus.monLevel === 'bad' ? '#f85149' : '#3fb950';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0d1117"/><circle cx="12" cy="12" r="6" fill="${color}"/></svg>`;
   const link = document.querySelector('link[rel="icon"]');
-  if (!link) return;
-  if (!prefix) {
-    link.href = 'favicon.svg';
-    return;
+  if (link) link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+
+  if (busy) {
+    if (!topProgress) {
+      topProgress = h('div', { class: 'top-progress' });
+      document.body.append(topProgress);
+    }
+  } else if (topProgress) {
+    topProgress.remove();
+    topProgress = null;
   }
-  const color = state === 'running' ? '#58a6ff' : state === 'success' ? '#3fb950' : '#f85149';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="${color}"/></svg>`;
-  link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+function setTabStatus(state, projectName = '') {
+  tabStatus.deployState = state;
+  tabStatus.projectName = projectName;
+  syncTabVisual();
 }
 const storeGet = (k) => {
   try {
@@ -127,25 +145,9 @@ let currentTab = 'deploy';
 let cmdBackdrop = null;
 let topProgress = null;
 
-function setLiveStatusVisual({ busy = false, level = 'ok' } = {}) {
-  const baseTitle = meta?.ui?.title || 'deployed';
-  const prefix = busy ? '⏳ ' : level === 'bad' ? '✕ ' : '';
-  document.title = `${prefix}${currentProjectId ? `${currentProjectId} · ` : ''}${baseTitle}`;
-
-  const color = busy ? '#d29922' : level === 'bad' ? '#f85149' : '#3fb950';
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="#0d1117"/><circle cx="12" cy="12" r="6" fill="${color}"/></svg>`;
-  const link = document.querySelector('link[rel="icon"]');
-  if (link) link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
-
-  if (busy) {
-    if (!topProgress) {
-      topProgress = h('div', { class: 'top-progress' });
-      document.body.append(topProgress);
-    }
-  } else if (topProgress) {
-    topProgress.remove();
-    topProgress = null;
-  }
+function setLiveStatusVisual({ level = 'ok' } = {}) {
+  tabStatus.monLevel = level || 'ok';
+  syncTabVisual();
 }
 
 function closeCommandPalette() {
@@ -480,15 +482,17 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     h('option', { value: 'en', selected: getLang() === 'en' }, 'EN'),
   );
 
+  const themeLabel = () => `${t('theme')}: ${document.documentElement.dataset.theme || 'auto'}`;
   const themeBtn = h(
     'button',
     {
       class: 'btn ghost',
       type: 'button',
-      title: t('theme'),
+      title: themeLabel(),
       onclick: () => {
         cycleTheme();
         const isLight = document.documentElement.dataset.theme === 'light';
+        themeBtn.title = themeLabel();
         themeBtn.replaceChildren(icon(isLight ? 'sun' : 'moon', 'ico-sm'), t('theme'));
       },
     },
@@ -577,7 +581,7 @@ function buildHeader({ projectId, activeTab, signedIn }) {
       else if (monTxt.startsWith('monitor (')) monTxt = `${t('tabMonitor')} ${monTxt.slice('monitor '.length)}`;
       monTab.replaceChildren(h('i', { class: `dot ${cls}` }), icon('activity', 'ico-sm'), monTxt);
       monTab.title = s.title || '';
-      setLiveStatusVisual({ busy: false, level: s.level });
+      setLiveStatusVisual({ level: s.level });
     } catch {
       /* ignore */
     }
@@ -842,6 +846,7 @@ function deployView(projectId, routeRunId, hdr) {
   const root = h('main', null, errBanner, connHud.el, subnav, pipeSlot, drawer, drawerSplitter, grid);
 
   let latest = null;
+  let latestLogs = [];
   let latestTimings = [];
   let shownRunId = null;
   let shownRun = null;
@@ -1225,7 +1230,7 @@ function deployView(projectId, routeRunId, hdr) {
           showToast(t('runSelected', sha), 'info');
         },
       });
-      if (latest) renderSubnavLinks(latest, []);
+      if (latest) renderSubnavLinks(latest, latestLogs);
     } catch {
       /* ignore */
     }
@@ -1239,6 +1244,7 @@ function deployView(projectId, routeRunId, hdr) {
         api(`logs?project=${encodeURIComponent(projectId)}`).catch(() => []),
       ]);
       latest = p;
+      latestLogs = logsList;
       const wasDisconnected = consecutiveFailures > 0;
       consecutiveFailures = 0;
       clearInterval(countdownTimer);
@@ -1890,6 +1896,8 @@ function unitsView(projectId, hdr, initialTarget = null) {
   let items = [];
   let selected = null;
   let timer = null;
+  let consecutiveFailures = 0;
+  let destroyed = false;
   const pillButtons = [];
   const unitDots = new Map();
 
@@ -1899,8 +1907,14 @@ function unitsView(projectId, hdr, initialTarget = null) {
     return st.active === 'active' ? 'ok' : 'muted';
   }
 
+  function scheduleUnits(ms) {
+    clearTimeout(timer);
+    if (!destroyed) timer = setTimeout(refreshContent, ms);
+  }
+
   async function refreshContent() {
-    if (!selected) return;
+    if (!selected || destroyed) return;
+    clearTimeout(timer);
     try {
       if (selected.kind === 'unit') {
         const [st, j] = await Promise.all([
@@ -1917,10 +1931,15 @@ function unitsView(projectId, hdr, initialTarget = null) {
         const res = await api(`logs/${encodeURIComponent(selected.id)}?project=${encodeURIComponent(projectId)}`);
         logView.setText(res.text || '');
       }
-      hdr.setTs(true);
+      consecutiveFailures = 0;
+      hdr.setConnState('online');
+      scheduleUnits(3000);
     } catch (err) {
       if (err instanceof AuthError) return route();
-      hdr.setTs(false);
+      consecutiveFailures += 1;
+      const delay = backoffMs(consecutiveFailures);
+      hdr.setConnState(consecutiveFailures >= 2 ? 'offline' : 'reconnecting', { retryInSec: Math.ceil(delay / 1000) });
+      scheduleUnits(delay);
     }
   }
 
@@ -2025,8 +2044,10 @@ function unitsView(projectId, hdr, initialTarget = null) {
 
       selectItem(startIdx, false);
       await refreshContent();
-      hdr.onRetry(refreshContent);
-      timer = setInterval(refreshContent, 3000);
+      hdr.onRetry(() => {
+        clearTimeout(timer);
+        refreshContent();
+      });
     } catch (err) {
       if (err instanceof AuthError) route();
     }
@@ -2043,7 +2064,8 @@ function unitsView(projectId, hdr, initialTarget = null) {
       }
     },
     destroy() {
-      clearInterval(timer);
+      destroyed = true;
+      clearTimeout(timer);
       logView.destroy();
     },
   };
@@ -2202,6 +2224,13 @@ function settingsView(hdr) {
   const formBody = h('div', { class: 'settings-box' });
   formBody.addEventListener('input', () => setDirty(true));
   formBody.addEventListener('change', () => setDirty(true));
+  formBody.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn || btn.classList.contains('seg-btn')) return;
+    if (btn.classList.contains('danger') || btn.classList.contains('danger-hover') || btn.textContent === '↑' || btn.textContent === '↓' || btn.textContent.includes(t('addItem')) || btn.textContent.includes(t('addStep').replace(/^\+\s*/u, '')) || btn.textContent.includes(t('addProject').replace(/^\+\s*/u, ''))) {
+      setDirty(true);
+    }
+  });
   let serverCardEl = null;
   let monitorCardEl = null;
   let projectsWrapEl = null;
@@ -2281,12 +2310,7 @@ function settingsView(hdr) {
     }
   }
 
-  const prefs = h(
-    'div',
-    { class: 'prefs-row' },
-    h('strong', null, t('uiPrefs')),
-    h('span', { class: 'kbd-hint' }, t('shortcutsHint')),
-  );
+  const shortcutsFooter = h('div', { class: 'kbd-hint' }, t('shortcutsHint'));
 
   function subSection(title, count, bodyEl) {
     return h(
@@ -3256,13 +3280,13 @@ function settingsView(hdr) {
   const box = h(
     'main',
     { class: 'settings-box' },
-    prefs,
     doctorBox,
     h('div', { class: 'subnav' }, h('strong', null, t('configTitle')), segTabs, dirtyBadge, h('div', { class: 'nav-actions' }, pasteBtn, fmtBtn, saveBtn)),
     formSubTabs,
     errEl,
     formBody,
     editor,
+    shortcutsFooter,
   );
 
   api('config')
