@@ -289,6 +289,13 @@ function clearHeaderTimers() {
   headerCleanups = [];
 }
 
+const THEME_COLOR_VARS = [
+  ['--acc', '#58a6ff'],
+  ['--ok', '#3fb950'],
+  ['--warn', '#d29922'],
+  ['--bad', '#f85149'],
+];
+
 function applyUiConfig(ui = {}) {
   if (ui.title) document.title = ui.title;
   const savedTheme = storeGet('deployed.theme');
@@ -299,6 +306,11 @@ function applyUiConfig(ui = {}) {
   if (!storeGet('deployed.lang') && ui.lang) setLang(ui.lang);
   if (!storeGet('deployed.tz') && ui.timezone) setTimezone(ui.timezone);
 
+  for (const [k] of THEME_COLOR_VARS) {
+    if (!ui.customCssVars || !(k in ui.customCssVars)) {
+      document.documentElement.style.removeProperty(k);
+    }
+  }
   if (ui.customCssVars) {
     for (const [k, v] of Object.entries(ui.customCssVars)) {
       document.documentElement.style.setProperty(k, v);
@@ -1440,10 +1452,11 @@ function monitorView(projectId, hdr) {
     if (lastData) renderMonitor(body, lastData, { stripMode, vitalMode, animateReveal, stale });
   }
 
-  function showStage({ mode, title, subtitle, attempt = 0, retryInSec = null, progressPct = 100, showSkeleton = true, withRetry = true }) {
+  function showStage({ mode, compact = true, title, subtitle, attempt = 0, retryInSec = null, progressPct = 100, showSkeleton = true, withRetry = true }) {
     if (!wowStage || !body.contains(wowStage.el)) {
       wowStage = createWowStage({
         mode,
+        compact,
         title,
         subtitle,
         attempt,
@@ -1455,6 +1468,7 @@ function monitorView(projectId, hdr) {
     } else {
       wowStage.update({
         mode,
+        compact,
         title,
         subtitle,
         attempt,
@@ -1467,13 +1481,14 @@ function monitorView(projectId, hdr) {
   }
 
   const cached = readCache(range);
-  if (cached?.data && cached.data.checks?.length > 0) {
+  if (cached?.data && (cached.data.checks?.length > 0 || cached.data.host?.ram_pct != null || cached.data.tls)) {
     lastData = cached.data;
     cachedAt = cached.cachedAt || Date.now();
     hasRenderedReal = true;
     redraw({ animateReveal: true, stale: true });
   } else {
     showStage({
+      compact: true,
       mode: 'scanning',
       title: t('monScanningTitle'),
       subtitle: t('monScanningSub'),
@@ -1587,23 +1602,24 @@ function monitorView(projectId, hdr) {
         connHud.setState({ state: 'online' });
       }
 
-      if (data.warmingUp && (!data.checks || data.checks.length === 0)) {
-        if (!hasRenderedReal) {
-          showStage({
-            mode: 'scanning',
-            title: t('monScanningTitle'),
-            subtitle: t('monScanningSub'),
-            showSkeleton: true,
-          });
-        }
+      const hasAnyTelemetry = Boolean(data.checks?.length > 0 || data.host?.ram_pct != null || data.tls);
+      if (data.warmingUp && !hasRenderedReal && (!data.checks || data.checks.length === 0)) {
+        showStage({
+          compact: true,
+          mode: 'scanning',
+          title: t('monScanningTitle'),
+          subtitle: t('monScanningSub'),
+          showSkeleton: true,
+        });
         scheduleNext(2500);
         return;
       }
 
-      if (!data.warmingUp && (!data.checks || data.checks.length === 0)) {
+      if (!data.warmingUp && !data.hasConfiguredChecks && !hasAnyTelemetry) {
         lastData = data;
         hasRenderedReal = false;
         showStage({
+          compact: true,
           mode: 'empty',
           title: t('monNoChecksTitle'),
           subtitle: t('monNoChecksSub'),
@@ -1647,6 +1663,7 @@ function monitorView(projectId, hdr) {
         } else {
           connHud.setState({ state: 'online' });
           showStage({
+            compact: true,
             mode: state,
             title: t('monOfflineTitle'),
             subtitle: t('monOfflineSub'),
@@ -2211,21 +2228,10 @@ function settingsView(hdr) {
     }
   }
 
-  const tzInput = h('input', { type: 'text', value: getTimezone(), placeholder: 'local / Europe/Moscow / UTC' });
-  const tzBtn = h('button', {
-    type: 'button',
-    class: 'btn',
-    onclick: () => {
-      setTimezone(tzInput.value.trim() || 'local');
-      showToast(t('savedReloaded'), 'ok');
-    },
-  }, 'OK');
   const prefs = h(
     'div',
     { class: 'prefs-row' },
     h('strong', null, t('uiPrefs')),
-    h('label', null, `${t('timezone')}: `, tzInput),
-    tzBtn,
     h('span', { class: 'kbd-hint' }, t('shortcutsHint')),
   );
 
@@ -2353,14 +2359,47 @@ function settingsView(hdr) {
       { onchange: (e) => { ui.lang = e.target.value; } },
       ...['en', 'ru'].map((v) => h('option', { value: v, selected: (ui.lang || 'en') === v }, v.toUpperCase())),
     );
-    const accColor = h('input', {
-      type: 'color',
-      value: vars['--acc'] || '#58a6ff',
-      oninput: (e) => {
-        vars['--acc'] = e.target.value;
-        document.documentElement.style.setProperty('--acc', e.target.value);
+    const makeColorField = (varName, defHex) => {
+      const hexLabel = h('span', { class: 'muted small' }, vars[varName] || defHex);
+      const inp = h('input', {
+        type: 'color',
+        value: vars[varName] || defHex,
+        oninput: (e) => {
+          vars[varName] = e.target.value;
+          hexLabel.textContent = e.target.value;
+          document.documentElement.style.setProperty(varName, e.target.value);
+        },
+      });
+      return {
+        el: h('div', { class: 'color-pick' }, inp, hexLabel),
+        reset() {
+          delete vars[varName];
+          inp.value = defHex;
+          hexLabel.textContent = defHex;
+          document.documentElement.style.removeProperty(varName);
+        },
+      };
+    };
+    const accField = makeColorField('--acc', '#58a6ff');
+    const okField = makeColorField('--ok', '#3fb950');
+    const warnField = makeColorField('--warn', '#d29922');
+    const badField = makeColorField('--bad', '#f85149');
+    const resetColorsBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn ghost',
+        onclick: () => {
+          accField.reset();
+          okField.reset();
+          warnField.reset();
+          badField.reset();
+          setDirty(true);
+        },
       },
-    });
+      icon('rotateCcw', 'ico-sm'),
+      t('resetColors'),
+    );
     const tzCfg = h('input', { type: 'text', value: ui.timezone || 'local', oninput: (e) => { ui.timezone = e.target.value || 'local'; } });
     const portIn = h('input', { type: 'number', min: '1', max: '65535', value: String(listen.port ?? 6767), oninput: (e) => { listen.port = Number(e.target.value) || 6767; } });
     const baseIn = h('input', {
@@ -2541,9 +2580,12 @@ function settingsView(hdr) {
     });
     const monTlsWarnIn = h('input', {
       type: 'number',
-      min: '1',
+      min: '0',
       value: String(mon.tlsWarnDays ?? 14),
-      oninput: (e) => { mon.tlsWarnDays = Math.max(1, Number(e.target.value) || 14); },
+      oninput: (e) => {
+        const n = Number(e.target.value);
+        mon.tlsWarnDays = Number.isInteger(n) && n >= 0 ? n : 14;
+      },
     });
     const monGw = (mon.gateway = mon.gateway || {});
     const monGwEn = h('input', {
@@ -2702,7 +2744,10 @@ function settingsView(hdr) {
         h('div', { class: 'form-row' }, h('label', null, t('uiTitleLabel')), titleIn),
         h('div', { class: 'form-row' }, h('label', null, t('uiThemeDefault')), themeSel),
         h('div', { class: 'form-row' }, h('label', null, t('defaultLang')), langCfgSel),
-        h('div', { class: 'form-row' }, h('label', null, t('accentColor')), h('div', { class: 'color-pick' }, accColor, h('span', { class: 'muted small' }, vars['--acc'] || '#58a6ff'))),
+        h('div', { class: 'form-row' }, h('label', null, t('accentColor')), accField.el),
+        h('div', { class: 'form-row' }, h('label', null, t('okColor')), okField.el),
+        h('div', { class: 'form-row' }, h('label', null, t('warnColor')), warnField.el),
+        h('div', { class: 'form-row' }, h('label', null, t('badColor')), badField.el),
         h('div', { class: 'form-row' }, h('label', null, t('timezone')), tzCfg),
         h('div', { class: 'form-row' }, h('label', null, t('authMode')), authSel),
         h('div', { class: 'form-row' }, h('label', null, t('serverHost')), listenHostIn),
@@ -2722,6 +2767,7 @@ function settingsView(hdr) {
         h('label', { class: 'form-check' }, trustProxyIn, t('trustProxy')),
         h('label', { class: 'form-check' }, autoRel, t('autoReload')),
         h('label', { class: 'form-check' }, webUp, t('webUpdate')),
+        resetColorsBtn,
       ),
       subSection(t('linksSection'), (ui.links || []).length, linksBox),
       subSection(t('logRulesSection'), (ui.logRules || []).length, rulesBox),
@@ -2908,7 +2954,7 @@ function settingsView(hdr) {
         h('div', { class: 'form-row' }, h('label', null, t('tlsHost')), h('input', { type: 'text', value: tlsObj.host || '', placeholder: 'example.com', oninput: (e) => { const v = e.target.value.trim(); if (v) { tlsObj.host = v; pMon.tls = tlsObj; } else delete pMon.tls; } })),
         h('div', { class: 'form-row' }, h('label', null, t('tlsPort')), h('input', { type: 'number', value: String(tlsObj.port ?? 443), oninput: (e) => { tlsObj.port = Number(e.target.value) || 443; if (tlsObj.host) pMon.tls = tlsObj; } })),
         h('div', { class: 'form-row' }, h('label', null, 'SNI (domain)'), h('input', { type: 'text', value: tlsObj.sni || '', placeholder: 'ischools.zarnitza.tech', oninput: (e) => { const v = e.target.value.trim(); if (v) tlsObj.sni = v; else delete tlsObj.sni; if (tlsObj.host) pMon.tls = tlsObj; } })),
-        h('div', { class: 'form-row' }, h('label', null, t('tlsWarnDays')), h('input', { type: 'number', min: '1', value: tlsObj.warnDays ?? '', placeholder: '14', oninput: (e) => { const n = Number(e.target.value); if (n > 0) { tlsObj.warnDays = n; if (tlsObj.host) pMon.tls = tlsObj; } else delete tlsObj.warnDays; } })),
+        h('div', { class: 'form-row' }, h('label', null, t('tlsWarnDays')), h('input', { type: 'number', min: '0', value: tlsObj.warnDays ?? '', placeholder: '14', oninput: (e) => { const raw = e.target.value.trim(); if (raw === '') { delete tlsObj.warnDays; return; } const n = Number(raw); if (Number.isInteger(n) && n >= 0) { tlsObj.warnDays = n; if (tlsObj.host) pMon.tls = tlsObj; } else delete tlsObj.warnDays; } })),
       );
 
       const rel = (p.release = p.release || {});
@@ -3075,6 +3121,7 @@ function settingsView(hdr) {
       editor.value = JSON.stringify(parsed, null, 2);
       setDirty(false);
       meta = await api('meta');
+      setTimezone(parsed.ui?.timezone || 'local');
       applyUiConfig(meta.ui);
       showToast(t('savedReloaded'), 'ok');
       hdr.setTs(true);

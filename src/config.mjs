@@ -197,7 +197,7 @@ function normalizeProjectMonitor(raw, where, problems) {
         host: raw.tls.host.trim(),
         port: Number.isInteger(raw.tls.port) ? raw.tls.port : 443,
         sni: isText(raw.tls.sni) ? raw.tls.sni.trim() : undefined,
-        warnDays: Number.isInteger(raw.tls.warnDays) && raw.tls.warnDays > 0 ? raw.tls.warnDays : undefined,
+        warnDays: Number.isInteger(raw.tls.warnDays) && raw.tls.warnDays >= 0 ? raw.tls.warnDays : undefined,
       };
     }
   } else if (raw.tls !== false) {
@@ -336,7 +336,7 @@ function normalizeGlobalMonitor(raw, problems, abs) {
   const retentionDays = mon.retentionDays ?? 7;
   if (!Number.isFinite(retentionDays) || retentionDays < 1) problems.push('monitor.retentionDays: 1 or more');
   const tlsWarnDays = mon.tlsWarnDays ?? 14;
-  if (!Number.isInteger(tlsWarnDays) || tlsWarnDays < 1) problems.push('monitor.tlsWarnDays: 1 or more');
+  if (!Number.isInteger(tlsWarnDays) || tlsWarnDays < 0) problems.push('monitor.tlsWarnDays: 0 or more');
   const hostRaw = isObject(mon.host) ? mon.host : {};
   const gwRaw = isObject(mon.gateway) ? mon.gateway : {};
   const extRaw = isObject(mon.external) ? mon.external : {};

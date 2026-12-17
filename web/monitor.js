@@ -269,11 +269,12 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
     h('div', { class: 'pbar' }, barFill),
   );
   const tlsCls = !tls ? 'muted' : tls.state === 'bad' ? 'bad' : tls.state === 'warn' ? 'warn' : 'ok';
+  const tlsCardCls = tls?.state === 'bad' ? 'vcard tls-bad' : tls?.state === 'warn' ? 'vcard tls-warn' : 'vcard';
   const tlsVal = !tls ? '—' : tls.days != null ? `${tls.days}d` : 'err';
   const tlsSub = !tls ? 'n/a' : tls.error ? tls.error : tls.expires ? `→ ${tls.expires}` : '';
   const tlsCard = h(
     'div',
-    { class: 'vcard' },
+    { class: tlsCardCls },
     h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon(tls?.state === 'bad' || tls?.state === 'warn' ? 'shieldAlert' : 'shieldCheck', 'ico-sm'), t('tlsCert')), h('span', null, tls?.issuer || '')),
     h('div', { class: `v ${tlsCls}` }, h('i', { class: `dot ${tlsCls}` }), tlsVal, h('small', null, tlsSub)),
     h('div', { class: 'diag-sub', title: tls?.cn || '' }, tls?.cn || ''),
@@ -343,6 +344,7 @@ export function renderMonitor(container, d, { stripMode = 'uptime', vitalMode = 
  */
 export function createWowStage({
   mode = 'scanning',
+  compact = false,
   title = '',
   subtitle = '',
   attempt = 0,
@@ -350,6 +352,8 @@ export function createWowStage({
   showSkeleton = false,
   onRetry = null,
 } = {}) {
+  let curMode = mode;
+  let curCompact = compact;
   const radarSvg = svgEl('svg', { class: 'wow-radar', viewBox: '0 0 180 180', 'aria-hidden': 'true' }, [
     svgEl('defs', {}, [
       svgEl('radialGradient', { id: 'wow-radar-glow', cx: '50%', cy: '50%', r: '50%' }, [
@@ -428,30 +432,28 @@ export function createWowStage({
       { class: 'wow-skel-groups' },
       h('div', { class: 'wow-skel-group' }),
       h('div', { class: 'wow-skel-group' }),
+      h('div', { class: 'wow-skel-group' }),
     ),
   );
 
   const el = h(
     'section',
-    { class: `wow-stage mode-${mode}` },
+    { class: `wow-stage mode-${mode}${compact ? ' is-compact' : ''}` },
     h('div', { class: 'wow-bg', 'aria-hidden': 'true' }),
     h(
       'div',
       { class: 'wow-core' },
       radarSvg,
-      waveSvg,
-      titleEl,
-      subEl,
-      metaRow,
+      h('div', { class: 'wow-text' }, waveSvg, titleEl, subEl, metaRow),
       progSvg,
     ),
     skeletonEl,
   );
 
   function update(next = {}) {
-    if (next.mode) {
-      el.className = `wow-stage mode-${next.mode}`;
-    }
+    if (next.mode !== undefined) curMode = next.mode;
+    if (next.compact !== undefined) curCompact = Boolean(next.compact);
+    el.className = `wow-stage mode-${curMode}${curCompact ? ' is-compact' : ''}`;
     if (next.title !== undefined) titleEl.textContent = next.title;
     if (next.subtitle !== undefined) subEl.textContent = next.subtitle;
     if (next.attempt !== undefined) {

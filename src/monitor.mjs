@@ -274,7 +274,7 @@ export async function probeTls(host, port = 443, warnDays = 14, { sni } = {}) {
         const expires = new Date(expMs).toISOString().slice(0, 10);
         const cn = cert.subject?.CN || host;
         const issuer = cert.issuer?.O || cert.issuer?.CN || '';
-        const state = days < 0 ? 'bad' : days <= warnDays ? 'warn' : 'ok';
+        const state = days < 0 ? 'bad' : warnDays > 0 && days <= warnDays ? 'warn' : 'ok';
         finish({ ok: days >= 0, state, days, expires, cn, issuer, ms, error: '' });
       } catch (err) {
         sock.destroy();
@@ -563,7 +563,7 @@ export function diagnose({
     if (tls.days < 0) {
       return { level: 'bad', title: `TLS certificate expired for ${tls.cn}`, detail: `Expired ${tls.expires}.`, tags: ['tls'] };
     }
-    if (tls.days <= warnDays) {
+    if (warnDays > 0 && tls.days <= warnDays) {
       return {
         level: 'warn',
         title: `TLS certificate expiring soon for ${tls.cn} (${tls.days}d left)`,
@@ -964,7 +964,23 @@ export class Monitor {
   async getData({ projectId = null, range = '24h' } = {}) {
     const rangeKey = RANGES[range] ? range : '24h';
     const [windowSec, numBuckets] = RANGES[rangeKey];
-    if (this.#latest.checks.length === 0 && this.#config.monitor?.enabled) {
+    const project = projectId ? this.#config.projects.find((p) => p.id === projectId) ?? null : this.#config.projects[0] ?? null;
+    const pid = project?.id ?? null;
+    const mon = this.#config.monitor ?? {};
+    const hasProjChecks = Boolean((project?.monitor?.chain?.length ?? 0) > 0 || (project?.monitor?.dependencies?.length ?? 0) > 0);
+    const hasGlobalChecks = Boolean(
+      (mon.units?.length ?? 0) > 0
+      || mon.gateway?.enabled !== false
+      || (mon.lanTargets?.length ?? 0) > 0
+      || mon.external?.enabled !== false,
+    );
+    const hasConfiguredChecks = hasProjChecks || hasGlobalChecks;
+
+    if (
+      this.#config.monitor?.enabled
+      && ((this.#latest.checks.length === 0 && hasConfiguredChecks)
+        || (pid && hasProjChecks && !(this.#latest.checksByProject[pid]?.length > 0)))
+    ) {
       let waitTimer = null;
       await Promise.race([
         this.probeOnce().catch(() => {}),
@@ -976,8 +992,6 @@ export class Monitor {
       clearTimeout(waitTimer);
     }
 
-    const project = projectId ? this.#config.projects.find((p) => p.id === projectId) ?? null : this.#config.projects[0] ?? null;
-    const pid = project?.id ?? null;
     const projChecks = pid ? this.#latest.checksByProject[pid] ?? [] : [];
     const globalChecks = this.#latest.globalResults ?? [];
     const checks = [...projChecks, ...globalChecks].map((c) => ({ ...c }));
@@ -1082,7 +1096,8 @@ export class Monitor {
       range: rangeKey,
       interval: this.#config.monitor?.intervalSec ?? 30,
       samples: inWindow.length,
-      warmingUp: Boolean(this.#latest.checks.length === 0 && this.#config.monitor?.enabled),
+      hasConfiguredChecks,
+      warmingUp: Boolean(this.#config.monitor?.enabled && ((hasProjChecks && projChecks.length === 0) || (hasConfiguredChecks && checks.length === 0))),
       storageWarn: this.storageWarn,
       diagnosis: (pid ? this.#latest.diagByProject[pid] : null) ?? this.#latest.diagGlobal ?? { level: 'ok', title: 'Waiting for first probe…', detail: '', tags: [] },
       chains: { app: appChain, net: netChain },
