@@ -1,6 +1,6 @@
 import { fmtDateTime, fmtSec, fmtTime, getLang, t } from './i18n.js';
 import { icon } from './icons.js';
-import { h, helpTip, showToast } from './views.js';
+import { ensureChartTooltip, h, helpTip, showToast } from './views.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const svgEl = (tag, attrs = {}, children = []) => {
@@ -44,10 +44,8 @@ function sparkSvg(vals, maxVal = 100, mode = 'bars', { unit = '%', timestamps = 
     }
     for (let i = 0; i < coords.length; i++) {
       const c = coords[i];
-      const title = document.createElementNS(SVG_NS, 'title');
-      title.textContent = tipFor(c.v, i);
       const hit = svgEl('rect', { class: 'line-hit', x: c.slotX.toFixed(2), y: 0, width: w.toFixed(2), height: 26 });
-      const gKids = [title, hit];
+      const gKids = [hit];
       if (i === coords.length - 1) {
         const markH = 2.6;
         gKids.push(
@@ -61,7 +59,7 @@ function sparkSvg(vals, maxVal = 100, mode = 'bars', { unit = '%', timestamps = 
           }),
         );
       }
-      kids.push(svgEl('g', {}, gKids));
+      kids.push(svgEl('g', { 'data-tip': tipFor(c.v, i) }, gKids));
     }
     return svgEl('svg', { viewBox: '0 0 100 26', preserveAspectRatio: 'none' }, kids);
   }
@@ -69,8 +67,6 @@ function sparkSvg(vals, maxVal = 100, mode = 'bars', { unit = '%', timestamps = 
   clean.forEach((v, i) => {
     const hh = v > 0 ? Math.max(1.5, (v / mx) * 26) : 0;
     if (!hh) return;
-    const title = document.createElementNS(SVG_NS, 'title');
-    title.textContent = tipFor(v, i);
     const rect = svgEl('rect', {
       class: i === clean.length - 1 ? 'last' : '',
       x: i * w + w * 0.15,
@@ -79,7 +75,7 @@ function sparkSvg(vals, maxVal = 100, mode = 'bars', { unit = '%', timestamps = 
       height: hh,
       rx: 0.6,
     });
-    groups.push(svgEl('g', {}, [title, rect]));
+    groups.push(svgEl('g', { 'data-tip': tipFor(v, i) }, [rect]));
   });
   return svgEl('svg', { viewBox: '0 0 100 26', preserveAspectRatio: 'none' }, groups);
 }
@@ -93,12 +89,11 @@ function latencyStripSvg(buckets) {
   const mx = Math.max(10, p95 * 1.25);
   const w = 100 / buckets.length;
   const groups = buckets.map((b, i) => {
-    const title = document.createElementNS(SVG_NS, 'title');
-    title.textContent =
+    const tip =
       `${fmtTime(b.t0)}–${fmtTime(b.t1)}`
       + (b.ms_avg != null ? ` · avg ${b.ms_avg}ms (max ${b.ms_max}ms)` : ' · —')
       + (b.err ? ` · ${b.err}` : '');
-    const kids = [title];
+    const kids = [];
     if (b.ms_avg != null) {
       const hh = Math.min(16, Math.max(2.5, (b.ms_avg / mx) * 16));
       const cls = b.bad > 0 ? 'ms-bar bad' : b.warn > 0 ? 'ms-bar warn' : 'ms-bar';
@@ -106,7 +101,7 @@ function latencyStripSvg(buckets) {
     } else {
       kids.push(svgEl('rect', { class: 'u-none', x: i * w + w * 0.08, y: 15, width: Math.max(0.4, w * 0.84), height: 2 }));
     }
-    return svgEl('g', {}, kids);
+    return svgEl('g', { 'data-tip': tip }, kids);
   });
   return svgEl('svg', { class: 'strip', viewBox: '0 0 100 18', preserveAspectRatio: 'none' }, groups);
 }
@@ -128,31 +123,42 @@ function uptimeStripSvg(buckets) {
       + (b.bad > 0 ? ` · err: ${b.bad}` : '')
       + (b.ms_avg != null ? ` · avg ${b.ms_avg}ms (max ${b.ms_max}ms)` : '')
       + (b.err ? ` · ${b.err}` : '');
-    const title = document.createElementNS(SVG_NS, 'title');
-    title.textContent = tip;
     const rect = svgEl('rect', { class: cls, x: i * w + w * 0.08, y: 1, width: Math.max(0.4, w * 0.84), height: 16, rx: 0.6 });
-    return svgEl('g', {}, [title, rect]);
+    return svgEl('g', { 'data-tip': tip }, [rect]);
   });
   return svgEl('svg', { class: 'strip', viewBox: '0 0 100 18', preserveAspectRatio: 'none' }, groups);
 }
 
-function chainPill(c) {
+function checkUnitHref(c, projectId) {
+  if (!projectId) return null;
+  const target = String(c?.target || '');
+  if (c?.type === 'systemd' || /\.service$/u.test(target)) {
+    const unitId = target.replace(/\.service$/u, '');
+    if (unitId) return `#/p/${projectId}/units/${encodeURIComponent(unitId)}`;
+  }
+  return null;
+}
+
+function chainPill(c, projectId = null) {
   const cls = c.state === 'ok' ? 'ok' : c.state === 'warn' ? 'warn' : c.state === 'bad' ? 'bad' : 'muted';
+  const unitHref = checkUnitHref(c, projectId);
+  const props = { class: `cpill${unitHref ? ' chk-link' : ''}`, title: `${c.target} · ${c.detail}` };
+  if (unitHref) props.href = unitHref;
   return h(
-    'span',
-    { class: 'cpill', title: `${c.target} · ${c.detail}` },
+    unitHref ? 'a' : 'span',
+    props,
     h('i', { class: `dot ${cls}` }),
     c.label,
     c.ms != null ? h('span', { class: 'ms' }, `${c.ms}ms`) : null,
   );
 }
 
-function chainRow(label, items, tipText = null) {
+function chainRow(label, items, tipText = null, projectId = null) {
   if (!items || !items.length) return null;
   const row = [h('span', { class: 'chain-lbl k-ico' }, label, tipText ? helpTip(tipText, { below: true }) : null)];
   items.forEach((item, idx) => {
     if (idx > 0) row.push(h('span', { class: 'arr' }, '→'));
-    row.push(chainPill(item));
+    row.push(chainPill(item, projectId));
   });
   return h('div', { class: 'chain' }, row);
 }
@@ -233,6 +239,7 @@ export function renderMonitor(
   container,
   d,
   {
+    projectId = null,
     stripMode = 'uptime',
     vitalMode = 'bars',
     animateReveal = false,
@@ -245,6 +252,7 @@ export function renderMonitor(
     onIncLimit = null,
   } = {},
 ) {
+  ensureChartTooltip();
   container.classList.toggle('mon-stale', Boolean(stale));
   const revealCls = animateReveal ? ' mon-reveal' : '';
   const tickCls = !animateReveal && !stale ? ' mon-pulse-tick' : '';
@@ -286,7 +294,7 @@ export function renderMonitor(
       diag.detail || '',
       d.storageWarn ? h('span', { class: 'warn' }, ` · ${d.storageWarn}`) : null,
     ),
-    h('div', { class: 'chains' }, chainRow(t('trafficChain'), appChain, t('helpTrafficChain')), chainRow(t('hostNetChain'), d.chains?.net || [])),
+    h('div', { class: 'chains' }, chainRow(t('trafficChain'), appChain, t('helpTrafficChain'), projectId), chainRow(t('hostNetChain'), d.chains?.net || [], null, projectId)),
   );
 
   // Vitals
@@ -354,10 +362,18 @@ export function renderMonitor(
         items.map((c) => {
           const cls = c.state === 'ok' ? 'ok' : c.state === 'warn' ? 'warn' : c.state === 'bad' ? 'bad' : 'muted';
           const upCls = c.uptime == null ? '' : c.uptime < 95 ? 'bad' : c.uptime < 99.5 ? 'warn' : 'ok';
+          const unitHref = checkUnitHref(c, projectId);
+          const isHttp = /^https?:\/\//iu.test(String(c.target || ''));
+          const nameContent = unitHref
+            ? h('a', { class: 'chk-link', href: unitHref }, c.label)
+            : c.label;
+          const targetNode = isHttp
+            ? h('small', null, h('a', { class: 'chk-ext', href: c.target, target: '_blank', rel: 'noopener noreferrer' }, c.target, ' ', icon('externalLink', 'ico-sm')))
+            : h('small', null, c.target);
           return h(
             'div',
             { class: 'chk' },
-            h('div', { class: 'chk-name', title: c.target }, h('i', { class: `dot ${cls}` }), c.label, h('small', null, c.target)),
+            h('div', { class: 'chk-name', title: c.target }, h('i', { class: `dot ${cls}` }), nameContent, targetNode),
             h('div', { class: 'chk-det', title: c.detail }, h('b', { class: cls }, c.detail), c.ms != null ? ` · ${c.ms}ms` : ''),
             h('div', { class: `chk-up ${upCls}` }, c.uptime != null ? `${c.uptime}%` : '–'),
             stripMode === 'latency' ? latencyStripSvg(d.series?.[c.id]) : uptimeStripSvg(d.series?.[c.id]),
@@ -474,6 +490,8 @@ export function createWowStage({
   retryInSec = null,
   showSkeleton = false,
   onRetry = null,
+  actionLabel = null,
+  onAction = null,
 } = {}) {
   let curMode = mode;
   let curCompact = compact;
@@ -534,7 +552,18 @@ export function createWowStage({
     icon('refresh', 'ico-sm'),
     t('connRetryNow'),
   );
-  const metaRow = h('div', { class: 'wow-meta' }, attemptEl, countdownEl, retryBtn);
+  let curAction = onAction;
+  const actionBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn primary wow-action',
+      hidden: !(actionLabel && onAction),
+      onclick: () => curAction?.(),
+    },
+    actionLabel || '',
+  );
+  const metaRow = h('div', { class: 'wow-meta' }, attemptEl, countdownEl, retryBtn, actionBtn);
 
   const progFill = svgEl('rect', { class: 'wow-progress-fill', x: '0', y: '0', width: '100', height: '2', rx: '1' });
   const progSvg = svgEl('svg', { class: 'wow-progress', viewBox: '0 0 100 2', preserveAspectRatio: 'none', 'aria-hidden': 'true' }, [progFill]);
@@ -599,9 +628,14 @@ export function createWowStage({
     if (next.onRetry !== undefined) {
       retryBtn.hidden = !next.onRetry;
     }
+    if (next.onAction !== undefined) curAction = next.onAction;
+    if (next.actionLabel !== undefined) actionBtn.textContent = next.actionLabel || '';
+    if (next.actionLabel !== undefined || next.onAction !== undefined) {
+      actionBtn.hidden = !(actionBtn.textContent && curAction);
+    }
   }
 
-  update({ mode, title, subtitle, attempt, retryInSec, progressPct: mode === 'scanning' ? 100 : 100, showSkeleton });
+  update({ mode, title, subtitle, attempt, retryInSec, progressPct: mode === 'scanning' ? 100 : 100, showSkeleton, actionLabel, onAction });
   return { el, update };
 }
 

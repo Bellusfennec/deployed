@@ -1,5 +1,6 @@
 import { fmtDayKey, fmtSec, t } from './i18n.js';
 import { icon } from './icons.js';
+import { ensureChartTooltip } from './views.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const svgEl = (tag, attrs = {}, children = []) => {
@@ -38,12 +39,12 @@ export function barsSvg(pts, slots = 30, onSelect = null) {
     const H = h(p.v);
     const F = Math.min(H, h(p.f));
     const cls = i === pts.length - 1 ? 'last' : '';
-    const title = document.createElementNS(SVG_NS, 'title');
-    title.textContent = p.tip || '';
-    const kids = [title];
+    const kids = [];
     if (H > F) kids.push(svgEl('rect', { class: cls, x, y: 26 - H, width: bw, height: H - F, rx: 0.6 }));
     if (F) kids.push(svgEl('rect', { class: 'f', x, y: 26 - F, width: bw, height: F, rx: 0.6 }));
-    const g = svgEl('g', p.runId && onSelect ? { class: 'bar-click' } : {}, kids);
+    const gAttrs = { 'data-tip': p.tip || '' };
+    if (p.runId && onSelect) gAttrs.class = 'bar-click';
+    const g = svgEl('g', gAttrs, kids);
     if (p.runId && onSelect) g.addEventListener('click', () => onSelect(p.runId, p.commit));
     return g;
   });
@@ -76,10 +77,8 @@ export function lineSvg(pts, slots = 30, onSelect = null, medVal = null) {
   for (let i = 0; i < coords.length; i++) {
     const c = coords[i];
     const isLast = i === coords.length - 1;
-    const title = document.createElementNS(SVG_NS, 'title');
-    title.textContent = c.p.tip || '';
     const hit = svgEl('rect', { class: 'line-hit', x: c.slotX.toFixed(2), y: 0, width: w.toFixed(2), height: 26 });
-    const gKids = [title, hit];
+    const gKids = [hit];
     if (c.p.f || isLast) {
       const markH = c.p.f ? 3.2 : 2.6;
       gKids.push(
@@ -93,7 +92,9 @@ export function lineSvg(pts, slots = 30, onSelect = null, medVal = null) {
         }),
       );
     }
-    const g = svgEl('g', c.p.runId && onSelect ? { class: 'bar-click' } : {}, gKids);
+    const gAttrs = { 'data-tip': c.p.tip || '' };
+    if (c.p.runId && onSelect) gAttrs.class = 'bar-click';
+    const g = svgEl('g', gAttrs, gKids);
     if (c.p.runId && onSelect) g.addEventListener('click', () => onSelect(c.p.runId, c.p.commit));
     kids.push(g);
   }
@@ -166,6 +167,7 @@ export function whoLineEl(x, { onClick } = {}) {
 const ORDER = ['total', 'fetch', 'checkout', 'update', 'install', 'migrate', 'generate', 'build', 'switch', 'restart', 'health'];
 
 export function renderCharts(container, timings, { onSelectRun } = {}) {
+  ensureChartTooltip();
   container.replaceChildren();
   if (!timings || timings.length === 0) {
     const sm = document.createElement('small');

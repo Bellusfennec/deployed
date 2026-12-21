@@ -4,6 +4,7 @@ import { icon } from './icons.js';
 import { analyzeRunLog, computeRunProgress } from './log-analysis.js';
 import { createWowStage, renderMonitor } from './monitor.js';
 import {
+  archiveRunBanner,
   commitDiffCard,
   confirmButton,
   deployProgressCard,
@@ -149,6 +150,9 @@ let currentProjectId = null;
 let currentTab = 'deploy';
 let cmdBackdrop = null;
 let topProgress = null;
+let latestProjectStatuses = [];
+let guardLeave = null;
+let lastHash = location.hash;
 
 function setLiveStatusVisual({ level = 'ok' } = {}) {
   tabStatus.monLevel = level || 'ok';
@@ -169,11 +173,16 @@ function openCommandPalette() {
   }
   const projects = meta?.projects ?? [];
   const pid = currentProjectId || projects[0]?.id || 'default';
+  const statusMap = Object.fromEntries(latestProjectStatuses.map((s) => [s.id, s]));
+  const projDot = (id) => {
+    const st = statusMap[id] ? projectState(statusMap[id]) : 'idle';
+    return st === 'success' ? 'ok' : st === 'failed' ? 'bad' : st === 'running' || st === 'queued' ? 'warn pulse' : 'muted';
+  };
   const actions = [
     ...projects.map((p) => ({
       cat: t('switchTo'),
       label: p.name,
-      ico: 'box',
+      dotCls: projDot(p.id),
       run: () => {
         location.hash = currentTab === 'monitor' ? `#/p/${p.id}/monitor` : currentTab === 'units' ? `#/p/${p.id}/units` : `#/p/${p.id}`;
       },
@@ -186,15 +195,26 @@ function openCommandPalette() {
     ...(meta?.allowConfigEdit
       ? [{ cat: t('goToTab'), label: t('tabSettings'), ico: 'sliders', run: () => { location.hash = '#/settings'; } }]
       : []),
+    ...(meta?.allowConfigEdit
+      ? [{ cat: t('goToTab'), label: t('doctorBtn'), ico: 'wrench', run: () => { location.hash = '#/settings'; } }]
+      : []),
     {
       cat: t('actionRun'),
       label: `${t('deployNow')} (${pid})`,
+      confirmLabel: t('confirmPaletteDeploy', pid),
+      needsConfirm: true,
       ico: 'play',
       run: async () => {
         await api(`projects/${pid}/deploy`, { method: 'POST' });
         showToast(t('deployStarted'), 'ok');
       },
     },
+    ...(currentTab === 'deploy' && view?.openDrawerAction
+      ? [
+          { cat: t('actionRun'), label: t('history'), ico: 'history', run: () => view.openDrawerAction('history') },
+          { cat: t('actionRun'), label: t('daemonLog'), ico: 'scroll', run: () => view.openDrawerAction('daemon') },
+        ]
+      : []),
     ...(meta?.monitorEnabled !== false
       ? [{
           cat: t('actionRun'),
@@ -224,34 +244,43 @@ function openCommandPalette() {
   ];
 
   let activeIdx = 0;
+  let confirmItem = null;
   let filtered = actions;
   const input = h('input', { type: 'text', placeholder: t('cmdPaletteHint') });
   const listEl = h('div', { class: 'cmd-list' });
 
   function renderList() {
     if (!filtered.length) {
-      listEl.replaceChildren(h('div', { class: 'muted small', style: 'padding: 10px;' }, t('cmdEmpty')));
+      listEl.replaceChildren(h('div', { class: 'muted small cmd-empty' }, t('cmdEmpty')));
       return;
     }
     if (activeIdx >= filtered.length) activeIdx = 0;
     if (activeIdx < 0) activeIdx = filtered.length - 1;
     listEl.replaceChildren(
-      ...filtered.map((a, i) =>
-        h(
+      ...filtered.map((a, i) => {
+        const isConfirming = confirmItem === a;
+        const lead = a.dotCls ? h('i', { class: `dot ${a.dotCls}` }) : icon(a.ico, 'ico-sm');
+        return h(
           'button',
           {
             type: 'button',
-            class: `cmd-item${i === activeIdx ? ' active' : ''}`,
+            class: `cmd-item${i === activeIdx ? ' active' : ''}${isConfirming ? ' confirming' : ''}`,
             onclick: () => exec(a),
           },
-          h('span', { class: 'cmd-item-left' }, icon(a.ico, 'ico-sm'), a.label),
+          h('span', { class: 'cmd-item-left' }, lead, isConfirming ? a.confirmLabel : a.label),
           h('span', { class: 'cmd-cat' }, a.cat),
-        ),
-      ),
+        );
+      }),
     );
   }
 
   async function exec(item) {
+    if (item.needsConfirm && confirmItem !== item) {
+      confirmItem = item;
+      renderList();
+      return;
+    }
+    confirmItem = null;
     closeCommandPalette();
     try {
       await item.run();
@@ -261,6 +290,7 @@ function openCommandPalette() {
   }
 
   input.addEventListener('input', () => {
+    confirmItem = null;
     const q = input.value.trim().toLowerCase();
     filtered = q ? actions.filter((a) => `${a.cat} ${a.label}`.toLowerCase().includes(q)) : actions;
     activeIdx = 0;
@@ -269,13 +299,20 @@ function openCommandPalette() {
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       e.preventDefault();
-      closeCommandPalette();
+      if (confirmItem) {
+        confirmItem = null;
+        renderList();
+      } else {
+        closeCommandPalette();
+      }
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
+      confirmItem = null;
       activeIdx += 1;
       renderList();
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
+      confirmItem = null;
       activeIdx -= 1;
       renderList();
     } else if (e.key === 'Enter' && filtered[activeIdx]) {
@@ -491,18 +528,20 @@ function buildHeader({ projectId, activeTab, signedIn }) {
   const themeBtn = h(
     'button',
     {
-      class: 'btn ghost',
+      class: 'btn ghost icon-only',
       type: 'button',
       title: themeLabel(),
+      'aria-label': themeLabel(),
       onclick: () => {
         cycleTheme();
         const isLight = document.documentElement.dataset.theme === 'light';
-        themeBtn.title = themeLabel();
-        themeBtn.replaceChildren(icon(isLight ? 'sun' : 'moon', 'ico-sm'), t('theme'));
+        const lbl = themeLabel();
+        themeBtn.title = lbl;
+        themeBtn.setAttribute('aria-label', lbl);
+        themeBtn.replaceChildren(icon(isLight ? 'sun' : 'moon', 'ico-sm'));
       },
     },
     icon(document.documentElement.dataset.theme === 'light' ? 'sun' : 'moon', 'ico-sm'),
-    t('theme'),
   );
 
   const isMac = /Mac|iPhone|iPad/iu.test(navigator.platform || navigator.userAgent);
@@ -514,6 +553,8 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     h('span', { class: 'kbd' }, cmdLabel),
   );
 
+  const hdrSep = h('span', { class: 'hdr-sep', 'aria-hidden': 'true', hidden: projects.length <= 1 });
+
   const header = h(
     'header',
     { class: 'top' },
@@ -521,6 +562,7 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     verEl,
     updateBtn,
     projBox,
+    hdrSep,
     tabs,
     svcChipEl,
     h(
@@ -568,7 +610,9 @@ function buildHeader({ projectId, activeTab, signedIn }) {
   async function refreshProjects() {
     if (projects.length <= 1) return;
     try {
-      renderProjectsSwitcher(await api('projects'));
+      const list = await api('projects');
+      latestProjectStatuses = Array.isArray(list) ? list : [];
+      renderProjectsSwitcher(latestProjectStatuses);
     } catch {
       /* ignore */
     }
@@ -744,6 +788,7 @@ function deployView(projectId, routeRunId, hdr) {
   const navActions = h('div', { class: 'nav-actions' });
   const subnav = h('nav', { class: 'subnav' }, navLinks, navActions);
   const pendingSlot = h('div');
+  const archiveSlot = h('div');
   const summarySlot = h('div');
   const pipeSlot = h('div');
 
@@ -816,7 +861,7 @@ function deployView(projectId, routeRunId, hdr) {
     chartsSplitter.hidden = !chartsDetails.open;
   });
 
-  const deployMain = h('div', { class: 'deploy-main' }, subnav, pendingSlot, summarySlot, pipeSlot, logView.el);
+  const deployMain = h('div', { class: 'deploy-main' }, subnav, pendingSlot, archiveSlot, summarySlot, pipeSlot, logView.el);
   grid.append(deployMain, chartsSplitter, chartsDetails);
 
   let drawerExpanded = false;
@@ -1031,29 +1076,53 @@ function deployView(projectId, routeRunId, hdr) {
     errBanner.hidden = false;
   }
 
+  function renderArchiveBanner(run) {
+    const latestRunId = latest?.activeRun ?? latest?.runs?.[0]?.id ?? null;
+    if (!run || !latestRunId || run.id === latestRunId) {
+      archiveSlot.replaceChildren();
+      return;
+    }
+    archiveSlot.replaceChildren(
+      archiveRunBanner(run, {
+        liveRunning: Boolean(latest?.busy && latest.busy !== 'idle'),
+        repo: latest?.repo,
+        onBackToLatest: () => {
+          routeRunId = null;
+          history.replaceState(null, '', `#/p/${projectId}`);
+          attachRun(latestRunId);
+        },
+      }) || '',
+    );
+  }
+
   function renderSummary(run) {
     if (!run) {
+      archiveSlot.replaceChildren();
       summarySlot.replaceChildren();
       return;
     }
+    renderArchiveBanner(run);
     const finished = ['success', 'failed', 'cancelled'].includes(run.status);
     if (!finished) {
-      summarySlot.replaceChildren(deployProgressCard(run, latestTimings) || '');
+      summarySlot.replaceChildren(deployProgressCard(run, latestTimings, { repo: latest?.repo }) || '');
       return;
     }
     const analysis = analyzeRunLog(shownLogText, run.steps);
     summarySlot.replaceChildren(
       deploySummaryCard(run, analysis, {
+        repo: latest?.repo,
         onRetry: () => {
           routeRunId = null;
+          history.replaceState(null, '', `#/p/${projectId}`);
           act(`projects/${projectId}/deploy`, {}, t('deployStarted'));
         },
         onRetryFromStep: (idx) => {
           routeRunId = null;
+          history.replaceState(null, '', `#/p/${projectId}`);
           act(`projects/${projectId}/deploy`, { fromStep: idx }, t('deployStarted'));
         },
         onShowDiff: run.diff
-          ? () => toggleDrawer('diff', async () => drawerBody.replaceChildren(commitDiffCard(run.diff)), { title: run.sha?.slice(0, 7) || t('commit') })
+          ? () => toggleDrawer('diff', async () => drawerBody.replaceChildren(commitDiffCard(run.diff, { repo: latest?.repo })), { title: run.sha?.slice(0, 7) || t('commit') })
           : null,
         onJumpToError: () => logView.jumpToError(),
       }) || '',
@@ -1197,6 +1266,16 @@ function deployView(projectId, routeRunId, hdr) {
           setTabStatus(r.status, latest?.name || projectId);
           updatePermBanner(r, latest);
           if (['success', 'failed', 'cancelled'].includes(r.status)) {
+            if (document.hidden && storeGet('deployed.notify') === '1' && typeof Notification !== 'undefined' && Notification.permission === 'granted' && (r.status === 'success' || r.status === 'failed')) {
+              const name = latest?.name || projectId;
+              const n = new Notification(r.status === 'success' ? t('notifyTitleOk', name) : t('notifyTitleFail', name), {
+                body: r.subject || (r.sha ? r.sha.slice(0, 7) : ''),
+              });
+              n.onclick = () => {
+                window.focus();
+                n.close();
+              };
+            }
             closeStream();
             logView.setLive('');
             loadProject();
@@ -1275,6 +1354,7 @@ function deployView(projectId, routeRunId, hdr) {
       renderCharts(chartsEl, latestTimings, {
         onSelectRun: (runId, sha) => {
           routeRunId = runId;
+          history.replaceState(null, '', `#/p/${projectId}/r/${runId}`);
           attachRun(runId);
           showToast(t('runSelected', sha), 'info');
         },
@@ -1368,30 +1448,29 @@ function deployView(projectId, routeRunId, hdr) {
               onConfirm: () => act(`projects/${projectId}/rollback`, {}, t('rollbackStarted')),
             })
           : null;
+      const openHistoryDrawer = () =>
+        toggleDrawer(
+          'history',
+          async () => {
+            drawerBody.replaceChildren(
+              historyTable(latest.runs, {
+                project: projectId,
+                repo: latest.repo,
+                selected: shownRunId,
+                onSelect: (rid) => {
+                  routeRunId = rid;
+                  history.replaceState(null, '', `#/p/${projectId}/r/${rid}`);
+                  closeDrawer();
+                  attachRun(rid);
+                },
+              }),
+            );
+          },
+          { title: t('history') },
+        );
       const histBtn = h(
         'button',
-        {
-          type: 'button',
-          class: 'btn',
-          onclick: () =>
-            toggleDrawer(
-              'history',
-              async () => {
-                drawerBody.replaceChildren(
-                  historyTable(latest.runs, {
-                    project: projectId,
-                    selected: shownRunId,
-                    onSelect: (rid) => {
-                      routeRunId = rid;
-                      closeDrawer();
-                      attachRun(rid);
-                    },
-                  }),
-                );
-              },
-              { title: t('history') },
-            ),
-        },
+        { type: 'button', class: 'btn', onclick: openHistoryDrawer },
         icon('history', 'ico-sm'),
         `${t('showHistory')} (${p.runs.length})`,
       );
@@ -1409,6 +1488,7 @@ function deployView(projectId, routeRunId, hdr) {
                       drawerBody.replaceChildren(
                         latest.releases.length
                           ? releasesTable(latest.releases, {
+                              repo: latest.repo,
                               busy: latest.busy !== 'idle',
                               onRollback: (r) => act(`projects/${projectId}/rollback`, { release: r.releaseId }, t('rollbackStarted')),
                             })
@@ -1422,25 +1502,58 @@ function deployView(projectId, routeRunId, hdr) {
               `${t('showReleases')} (${p.releases.length})`,
             )
           : null;
+      const openDaemonDrawer = () =>
+        toggleDrawer(
+          'daemon',
+          async () => {
+            const res = await api('daemon/log');
+            mountDrawerLog((res.lines || []).join('\n'));
+          },
+          { title: t('daemonLog') },
+        );
       const daemonBtn = h(
         'button',
-        {
-          type: 'button',
-          class: 'btn',
-          onclick: () =>
-            toggleDrawer(
-              'daemon',
-              async () => {
-                const res = await api('daemon/log');
-                mountDrawerLog((res.lines || []).join('\n'));
-              },
-              { title: t('daemonLog') },
-            ),
-        },
+        { type: 'button', class: 'btn', onclick: openDaemonDrawer },
         icon('scroll', 'ico-sm'),
         t('daemonLog'),
       );
-      navActions.replaceChildren(...[deployBtn, customDeployBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn].filter(Boolean));
+      const notifySupported = typeof Notification !== 'undefined';
+      let notifyOn = notifySupported && storeGet('deployed.notify') === '1' && Notification.permission === 'granted';
+      const notifyBtn = notifySupported
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: `btn ghost icon-only${notifyOn ? ' is-on' : ''}`,
+              title: notifyOn ? t('notifyOn') : t('notifyOff'),
+              'aria-label': notifyOn ? t('notifyOn') : t('notifyOff'),
+              onclick: async () => {
+                if (notifyOn) {
+                  notifyOn = false;
+                  storeSet('deployed.notify', '0');
+                } else {
+                  let perm = Notification.permission;
+                  if (perm === 'default') perm = await Notification.requestPermission().catch(() => 'denied');
+                  if (perm !== 'granted') {
+                    showToast(t('notifyDenied'), 'warn');
+                    return;
+                  }
+                  notifyOn = true;
+                  storeSet('deployed.notify', '1');
+                  showToast(t('notifyOn'), 'ok');
+                }
+                notifyBtn.classList.toggle('is-on', notifyOn);
+                notifyBtn.title = notifyOn ? t('notifyOn') : t('notifyOff');
+                notifyBtn.setAttribute('aria-label', notifyBtn.title);
+                notifyBtn.replaceChildren(icon(notifyOn ? 'bell' : 'bellOff', 'ico-sm'));
+              },
+            },
+            icon(notifyOn ? 'bell' : 'bellOff', 'ico-sm'),
+          )
+        : null;
+      navActions.replaceChildren(...[deployBtn, customDeployBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn, notifyBtn].filter(Boolean));
+      openDrawerRef.history = openHistoryDrawer;
+      openDrawerRef.daemon = openDaemonDrawer;
       updatePermBanner(shownRun, p);
     } catch (err) {
       if (err instanceof AuthError) return route();
@@ -1463,6 +1576,7 @@ function deployView(projectId, routeRunId, hdr) {
     if (!destroyed) pollTimer = setTimeout(loadProject, latest?.busy === 'idle' ? 5000 : 2000);
   }
 
+  const openDrawerRef = {};
   loadProject();
   loadCharts();
   const chartsTimer = setInterval(loadCharts, 15000);
@@ -1475,6 +1589,9 @@ function deployView(projectId, routeRunId, hdr) {
 
   return {
     el: root,
+    openDrawerAction(kind) {
+      openDrawerRef[kind]?.();
+    },
     onKey(e) {
       if (e.key === '/') {
         e.preventDefault();
@@ -1550,6 +1667,7 @@ function monitorView(projectId, hdr) {
   function redraw({ animateReveal = false, stale = false } = {}) {
     if (lastData) {
       renderMonitor(body, lastData, {
+        projectId,
         stripMode,
         vitalMode,
         animateReveal,
@@ -1747,6 +1865,8 @@ function monitorView(projectId, hdr) {
           subtitle: t('monNoChecksSub'),
           showSkeleton: false,
           withRetry: false,
+          actionLabel: meta?.allowConfigEdit ? t('openMonitorSettings') : null,
+          onAction: meta?.allowConfigEdit ? () => { location.hash = '#/settings'; } : null,
         });
         scheduleNext(15000);
         return;
@@ -2188,9 +2308,11 @@ function settingsView(hdr) {
 
   const errEl = h('div', { class: 'toast-error', hidden: true });
   const dirtyBadge = h('span', { class: 'dirty-badge', hidden: true }, `• ${t('unsaved')}`);
+  let settingsBar = null;
   const setDirty = (val) => {
     dirty = Boolean(val);
     dirtyBadge.hidden = !dirty;
+    settingsBar?.classList.toggle('is-dirty', dirty);
   };
   const onBeforeUnload = (e) => {
     if (!dirty) return;
@@ -2198,6 +2320,7 @@ function settingsView(hdr) {
     e.returnValue = '';
   };
   window.addEventListener('beforeunload', onBeforeUnload);
+  guardLeave = () => !dirty || confirm(t('unsavedLeaveConfirm'));
 
   const formTabBtn = h('button', { type: 'button', class: 'active', onclick: () => switchMode('form') }, icon('layout', 'ico-sm'), t('tabForm'));
   const jsonTabBtn = h('button', { type: 'button', onclick: () => switchMode('json') }, icon('code', 'ico-sm'), t('tabJson'));
@@ -2989,7 +3112,18 @@ function settingsView(hdr) {
                 h('button', { type: 'button', class: 'btn danger', onclick: () => { list.splice(sIdx, 1); if (!list.length && !required) delete p[field]; draw(); } }, '×'),
               ),
             ),
-            h('button', { type: 'button', class: 'btn', onclick: () => { const list = (p[field] = p[field] || []); list.push({ name: 'step', run: 'echo ok' }); draw(); } }, icon('plus', 'ico-sm'), t('addStep').replace(/^\+\s*/u, '')),
+            h('button', { type: 'button', class: 'btn', onclick: () => {
+              const list = (p[field] = p[field] || []);
+              list.push({ name: 'step', run: 'echo ok' });
+              draw();
+              const rows = box.querySelectorAll('.step-row-ext');
+              const lastInput = rows[rows.length - 1]?.querySelector('input[type="text"]');
+              if (lastInput) {
+                lastInput.scrollIntoView({ block: 'nearest' });
+                lastInput.focus();
+                lastInput.select();
+              }
+            } }, icon('plus', 'ico-sm'), t('addStep').replace(/^\+\s*/u, '')),
           );
         }
         draw();
@@ -3264,6 +3398,14 @@ function settingsView(hdr) {
             steps: [{ name: 'build', run: 'npm ci && npm run build' }],
           });
           renderForm();
+          requestAnimationFrame(() => {
+            const cards = projectsWrapEl?.querySelectorAll('.form-card');
+            const lastCard = cards?.[cards.length - 1];
+            const firstInput = lastCard?.querySelector('input[type="text"]');
+            lastCard?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+            firstInput?.focus();
+            firstInput?.select();
+          });
         },
       },
       t('addProject').replace(/^\+\s*/u, ''),
@@ -3333,11 +3475,12 @@ function settingsView(hdr) {
     }
   }
 
+  settingsBar = h('div', { class: 'subnav settings-bar' }, h('strong', null, t('configTitle')), segTabs, dirtyBadge, h('div', { class: 'nav-actions' }, pasteBtn, fmtBtn, saveBtn));
   const box = h(
     'main',
     { class: 'settings-box' },
     doctorBox,
-    h('div', { class: 'subnav' }, h('strong', null, t('configTitle')), segTabs, dirtyBadge, h('div', { class: 'nav-actions' }, pasteBtn, fmtBtn, saveBtn)),
+    settingsBar,
     formSubTabs,
     errEl,
     formBody,
@@ -3368,6 +3511,7 @@ function settingsView(hdr) {
       }
     },
     destroy() {
+      guardLeave = null;
       window.removeEventListener('beforeunload', onBeforeUnload);
     },
   };
@@ -3512,5 +3656,13 @@ window.addEventListener('keydown', (e) => {
   else view?.onKey?.(e);
 });
 
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => {
+  if (location.hash === lastHash) return;
+  if (guardLeave && !guardLeave()) {
+    history.replaceState(null, '', lastHash);
+    return;
+  }
+  lastHash = location.hash;
+  route();
+});
 route();

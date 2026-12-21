@@ -26,11 +26,76 @@ export function projectState(p) {
   return p.lastRun && p.lastRun.status !== 'running' ? p.lastRun.status : 'idle';
 }
 
+export function repoCommitUrl(repo, sha) {
+  if (!repo || !sha) return null;
+  const m = /^(?:https?:\/\/(?:[^@/]+@)?|git@|ssh:\/\/git@)([^/:]+)[/:](.+?)(?:\.git)?\/?$/u.exec(String(repo).trim());
+  if (!m) return null;
+  const [, host, path] = m;
+  if (host === 'github.com') return `https://github.com/${path}/commit/${sha}`;
+  if (/gitlab/iu.test(host)) return `https://${host}/${path}/-/commit/${sha}`;
+  if (host === 'bitbucket.org') return `https://bitbucket.org/${path}/commits/${sha}`;
+  return null;
+}
+
 export function shaLink(sha, url) {
   if (!sha) return null;
-  return url
-    ? h('a', { class: 'sha', href: url, target: '_blank', rel: 'noopener noreferrer' }, sha.slice(0, 7))
-    : h('span', { class: 'sha' }, sha.slice(0, 7));
+  if (url) {
+    return h('a', { class: 'sha', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: (e) => e.stopPropagation() }, sha.slice(0, 7));
+  }
+  return h(
+    'button',
+    {
+      type: 'button',
+      class: 'sha sha-copy',
+      title: t('copySha'),
+      onclick: (e) => {
+        e.stopPropagation();
+        navigator.clipboard?.writeText(sha).then(() => showToast(t('copied'), 'ok')).catch(() => {});
+      },
+    },
+    sha.slice(0, 7),
+  );
+}
+
+let tooltipInit = false;
+export function ensureChartTooltip() {
+  if (tooltipInit) return;
+  tooltipInit = true;
+  const tip = h('div', { class: 'chart-tip', hidden: true, 'aria-hidden': 'true' });
+  document.body.append(tip);
+  let lastEl = null;
+  const hide = () => {
+    lastEl = null;
+    tip.hidden = true;
+  };
+  document.addEventListener('pointermove', (e) => {
+    const el = e.target?.closest?.('[data-tip]');
+    if (!el) {
+      if (lastEl) hide();
+      return;
+    }
+    const text = el.getAttribute('data-tip');
+    if (!text) {
+      hide();
+      return;
+    }
+    if (el !== lastEl) {
+      lastEl = el;
+      tip.textContent = text;
+    }
+    tip.hidden = false;
+    const pad = 12;
+    const w = tip.offsetWidth || 160;
+    const hh = tip.offsetHeight || 28;
+    let x = e.clientX + pad;
+    let y = e.clientY + pad;
+    if (x + w + 8 > window.innerWidth) x = Math.max(8, e.clientX - w - pad);
+    if (y + hh + 8 > window.innerHeight) y = Math.max(8, e.clientY - hh - pad);
+    tip.style.left = `${x}px`;
+    tip.style.top = `${y}px`;
+  }, { passive: true });
+  document.addEventListener('pointerleave', hide, { passive: true });
+  window.addEventListener('scroll', hide, { passive: true, capture: true });
 }
 
 export function helpTip(text, { below = false } = {}) {
@@ -44,10 +109,33 @@ export function helpTip(text, { below = false } = {}) {
 
 export function confirmButton({ label, question, yes, no, onConfirm, key, danger = false }) {
   const holder = h('span', { class: 'confirm' });
-  const reset = () => {
-    holder.replaceChildren(start);
-    start.focus();
+  let timer = null;
+  let busy = false;
+
+  const cleanup = () => {
+    clearTimeout(timer);
+    timer = null;
+    document.removeEventListener('pointerdown', onOutside, true);
+    document.removeEventListener('keydown', onKey, true);
   };
+
+  const reset = (refocus = true) => {
+    cleanup();
+    busy = false;
+    holder.replaceChildren(start);
+    if (refocus && holder.isConnected) start.focus();
+  };
+
+  const onOutside = (e) => {
+    if (!busy && !holder.contains(e.target)) reset(false);
+  };
+  const onKey = (e) => {
+    if (!busy && e.key === 'Escape') {
+      e.stopPropagation();
+      reset(true);
+    }
+  };
+
   const start = h(
     'button',
     {
@@ -55,13 +143,39 @@ export function confirmButton({ label, question, yes, no, onConfirm, key, danger
       type: 'button',
       'data-key': key,
       onclick: () => {
-        const yesButton = h('button', { class: 'btn primary', type: 'button', onclick: () => onConfirm() }, yes);
+        const yesButton = h(
+          'button',
+          {
+            class: 'btn primary',
+            type: 'button',
+            onclick: async () => {
+              if (busy) return;
+              busy = true;
+              cleanup();
+              yesButton.disabled = true;
+              noButton.disabled = true;
+              yesButton.replaceChildren(icon('refresh', 'ico-sm spin'), yes);
+              try {
+                await onConfirm();
+              } finally {
+                reset(false);
+              }
+            },
+          },
+          yes,
+        );
+        const noButton = h('button', { class: 'btn ghost', type: 'button', onclick: () => reset(true) }, no);
         holder.replaceChildren(
           h('span', { class: 'small' }, question),
           yesButton,
-          h('button', { class: 'btn ghost', type: 'button', onclick: reset }, no),
+          noButton,
         );
         yesButton.focus();
+        timer = setTimeout(() => {
+          if (!busy) reset(false);
+        }, 5000);
+        document.addEventListener('pointerdown', onOutside, true);
+        document.addEventListener('keydown', onKey, true);
       },
     },
     label,
@@ -135,7 +249,7 @@ export function pipelineView(run, { now = Date.now(), activeStep = null, onSelec
   return h('ol', { class: 'pipe-strip', 'aria-label': t('steps.fetch') }, items);
 }
 
-export function commitDiffCard(timing) {
+export function commitDiffCard(timing, { repo = null } = {}) {
   if (!timing) return h('div', { class: 'muted small' }, t('noLog'));
   const commits = timing.commits?.length
     ? timing.commits
@@ -161,7 +275,7 @@ export function commitDiffCard(timing) {
       h(
         'div',
         { class: 'diff-row' },
-        h('span', { class: 'sha' }, c.h),
+        shaLink(c.h, repoCommitUrl(repo, c.h)),
         h('span', { class: 'muted' }, c.author),
         h('span', null, c.subject),
       ),
@@ -194,6 +308,8 @@ export class LogView {
   #foldLines = 12;
   #foldShow = 6;
   #filterText = '';
+  #errorsOnly = false;
+  #badCount = 0;
   #steps = [];
   #expectedByStep = {};
   #mode = storeGet('deployed.logMode') === 'raw' ? 'raw' : 'steps';
@@ -230,12 +346,26 @@ export class LogView {
     this.filterInput = h('input', {
       type: 'search',
       class: 'log-filter',
-      placeholder: t('searchLog'),
+      placeholder: `${t('searchLog')} (/)`,
       oninput: () => {
         this.#filterText = this.filterInput.value.trim().toLowerCase();
         this.#rerender();
       },
     });
+    this.errOnlyBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn ghost err-filter',
+        onclick: () => {
+          this.#errorsOnly = !this.#errorsOnly;
+          this.errOnlyBtn.classList.toggle('active', this.#errorsOnly);
+          this.#rerender();
+        },
+      },
+      icon('filter', 'ico-sm'),
+      t('onlyErrors'),
+    );
     this.matchInfo = h('span', { class: 'muted small' });
     this.status = h('span', { class: 'muted small' });
     this.errBtn = h('button', { type: 'button', class: 'btn ghost err-jump', hidden: true, title: t('jumpToError'), onclick: () => this.jumpToError() }, icon('alertTriangle', 'ico-sm'), t('jumpToError'));
@@ -304,6 +434,7 @@ export class LogView {
           this.modeBox,
           this.foldAllBtn,
           h('label', null, this.noise, t('hideNoise')),
+          this.errOnlyBtn,
           this.filterInput,
           this.matchInfo,
           this.status,
@@ -450,6 +581,34 @@ export class LogView {
     return classifyLogLine(msg, this.#customRules);
   }
 
+  #appendHighlighted(parent, text) {
+    const q = this.#filterText;
+    if (!q || !text) {
+      parent.append(document.createTextNode(text));
+      return;
+    }
+    const lower = text.toLowerCase();
+    let from = 0;
+    let idx = lower.indexOf(q, from);
+    if (idx === -1) {
+      parent.append(document.createTextNode(text));
+      return;
+    }
+    while (idx !== -1) {
+      if (idx > from) parent.append(document.createTextNode(text.slice(from, idx)));
+      parent.append(h('mark', { class: 'log-hl' }, text.slice(idx, idx + q.length)));
+      from = idx + q.length;
+      idx = lower.indexOf(q, from);
+    }
+    if (from < text.length) parent.append(document.createTextNode(text.slice(from)));
+  }
+
+  #lineMatches(raw, cls) {
+    if (this.#errorsOnly && cls !== 'bad' && cls !== 'warn') return false;
+    if (this.#filterText && !raw.toLowerCase().includes(this.#filterText)) return false;
+    return true;
+  }
+
   #renderLineRow(raw, idx, { journalRe, lastDayRef }) {
     const jm = journalRe.exec(raw);
     const day = jm ? jm[1] : '';
@@ -471,15 +630,24 @@ export class LogView {
       const key = `${idx}:${msg.slice(0, 48)}`;
       const opened = this.#expanded.has(key);
       const shown = opened ? subLines : subLines.slice(0, this.#foldShow);
+      this.#appendHighlighted(row, `${shown.join('\n')}\n`);
       row.append(
-        document.createTextNode(`${shown.join('\n')}\n`),
         h('span', { class: 'more', 'data-fold-key': key }, opened ? t('collapse') : t('expandMore', subLines.length - this.#foldShow)),
       );
     } else {
-      row.append(document.createTextNode(subLines ? subLines.join('\n') : msg));
+      this.#appendHighlighted(row, subLines ? subLines.join('\n') : msg);
     }
     nodes.push(row);
     return { nodes, isBad: cls === 'bad' };
+  }
+
+  #updateErrBtn(count, idx = -1) {
+    this.#badCount = count;
+    this.errBtn.hidden = count <= 0;
+    if (count > 0) {
+      const label = idx >= 0 ? `${t('jumpToError')} (${idx + 1}/${count})` : `${t('jumpToError')} (${count})`;
+      this.errBtn.replaceChildren(icon('alertTriangle', 'ico-sm'), label);
+    }
   }
 
   jumpToError() {
@@ -488,6 +656,7 @@ export class LogView {
     this.#errIdx = (this.#errIdx + 1) % errs.length;
     const el = errs[this.#errIdx];
     this.#stick = false;
+    this.#updateErrBtn(errs.length, this.#errIdx);
     el.scrollIntoView({ block: 'center' });
     el.classList.remove('err-flash');
     void el.offsetWidth;
@@ -499,7 +668,7 @@ export class LogView {
     this.#errIdx = -1;
     if (!this.#raw) {
       this.matchInfo.textContent = '';
-      this.errBtn.hidden = true;
+      this.#updateErrBtn(0);
       this.foldAllBtn.hidden = true;
       this.pre.replaceChildren(h('span', { class: 'dim' }, t('noLog')));
       return;
@@ -508,6 +677,7 @@ export class LogView {
     const journalRe = /^(\w{3} +\d+) (\d\d:\d\d:\d\d) \S+ \S+?: (.*)$/u;
     const lastDayRef = { val: '' };
     const frag = document.createDocumentFragment();
+    const isFiltering = Boolean(this.#filterText || this.#errorsOnly);
 
     const analysis = this.#mode === 'steps' ? analyzeRunLog(this.#raw, this.#steps, this.#customRules) : null;
     const useAccordion = Boolean(analysis && analysis.sections.length > 0);
@@ -516,15 +686,17 @@ export class LogView {
     if (useAccordion) {
       let totalLines = analysis.preamble.length;
       let matchedTotal = 0;
-      let anyBad = false;
+      let badCount = 0;
       let anyClosed = false;
 
       for (let i = 0; i < analysis.preamble.length; i++) {
         const raw = analysis.preamble[i];
-        if (this.#filterText && !raw.toLowerCase().includes(this.#filterText)) continue;
+        const jm = journalRe.exec(raw);
+        const cls = this.#classify(jm ? jm[3] : raw);
+        if (!this.#lineMatches(raw, cls)) continue;
         matchedTotal += 1;
         const { nodes, isBad } = this.#renderLineRow(raw, `p-${i}`, { journalRe, lastDayRef });
-        if (isBad) anyBad = true;
+        if (isBad) badCount += 1;
         frag.append(...nodes);
       }
 
@@ -532,13 +704,16 @@ export class LogView {
         totalLines += sec.lines.length;
         const step = sec.step ?? this.#steps[sec.index] ?? null;
         const status = step?.status ?? 'pending';
-        const filteredLines = this.#filterText
-          ? sec.lines.filter((l) => l.toLowerCase().includes(this.#filterText))
+        const filteredLines = isFiltering
+          ? sec.lines.filter((l) => {
+              const jm = journalRe.exec(l);
+              return this.#lineMatches(l, this.#classify(jm ? jm[3] : l));
+            })
           : sec.lines;
         matchedTotal += filteredLines.length;
-        if (this.#filterText && filteredLines.length === 0) continue;
+        if (isFiltering && filteredLines.length === 0) continue;
 
-        const isOpen = this.#filterText
+        const isOpen = isFiltering
           ? true
           : this.#userToggledSteps.has(sec.index)
             ? this.#userToggledSteps.get(sec.index)
@@ -607,17 +782,17 @@ export class LogView {
           const bodyEl = h('div', { class: 'log-step-body' });
           for (let li = 0; li < filteredLines.length; li++) {
             const { nodes, isBad } = this.#renderLineRow(filteredLines[li], `${sec.index}-${li}`, { journalRe, lastDayRef });
-            if (isBad) anyBad = true;
+            if (isBad) badCount += 1;
             bodyEl.append(...nodes);
           }
           sectionEl.append(bodyEl);
         } else if (sec.errors > 0) {
-          anyBad = true;
+          badCount += sec.errors;
         }
         frag.append(sectionEl);
       }
 
-      if (!this.#filterText && this.#steps?.length) {
+      if (!isFiltering && this.#steps?.length) {
         const seenIdx = new Set(analysis.sections.map((s) => s.index));
         for (let i = 0; i < this.#steps.length; i++) {
           if (seenIdx.has(i)) continue;
@@ -641,8 +816,8 @@ export class LogView {
       }
 
       this.foldAllBtn.textContent = anyClosed ? t('expandAll') : t('collapseAll');
-      this.matchInfo.textContent = this.#filterText ? `${matchedTotal}/${totalLines}` : '';
-      this.errBtn.hidden = !anyBad;
+      this.matchInfo.textContent = isFiltering ? `${matchedTotal}/${totalLines}` : '';
+      this.#updateErrBtn(badCount);
       this.pre.replaceChildren(frag);
       requestAnimationFrame(() => {
         if (this.#stick) this.scrollToBottom();
@@ -654,19 +829,17 @@ export class LogView {
     const lines = this.#raw.split('\n');
     if (lines[lines.length - 1] === '') lines.pop();
     let matched = 0;
-    let hasBad = false;
+    let badCount = 0;
 
     for (let idx = 0; idx < lines.length; idx++) {
       const raw = lines[idx];
-      if (this.#filterText && !raw.toLowerCase().includes(this.#filterText)) continue;
-      matched += 1;
-
       const jm = journalRe.exec(raw);
       const day = jm ? jm[1] : '';
       const msg = jm ? jm[3] : raw;
 
       const banner = /^##deployed step (\d+): (.*)$/u.exec(msg);
       if (banner) {
+        if (isFiltering) continue;
         if (day && day !== lastDayRef.val) {
           lastDayRef.val = day;
           frag.append(h('div', { class: 'sep' }, `── ${day} ──`));
@@ -681,13 +854,17 @@ export class LogView {
         continue;
       }
 
+      const cls = this.#classify(msg);
+      if (!this.#lineMatches(raw, cls)) continue;
+      matched += 1;
+
       const { nodes, isBad } = this.#renderLineRow(raw, idx, { journalRe, lastDayRef });
-      if (isBad) hasBad = true;
+      if (isBad) badCount += 1;
       frag.append(...nodes);
     }
 
-    this.matchInfo.textContent = this.#filterText ? `${matched}/${lines.length}` : '';
-    this.errBtn.hidden = !hasBad;
+    this.matchInfo.textContent = isFiltering ? `${matched}/${lines.length}` : '';
+    this.#updateErrBtn(badCount);
     this.pre.replaceChildren(frag);
     requestAnimationFrame(() => {
       if (this.#stick) this.scrollToBottom();
@@ -698,43 +875,86 @@ export class LogView {
 
 const dash = '—';
 
-export function historyTable(runs, { project, selected, onSelect }) {
+export function historyTable(runs, { project, selected, onSelect, repo = null }) {
   if (runs.length === 0) return h('p', { class: 'muted' }, t('noRuns'));
-  const rows = runs.map((run) => {
-    const ms = run.startedAt && run.finishedAt ? new Date(run.finishedAt) - new Date(run.startedAt) : null;
-    const open = () => {
-      if (onSelect) onSelect(run.id);
-      else location.hash = `#/p/${project}/r/${run.id}`;
-    };
-    return h(
-      'tr',
-      { class: `clickable ${run.id === selected ? 'selected' : ''}`, onclick: open },
-      h('td', null, pill(run.status)),
-      h(
-        'td',
-        null,
-        run.sha ? shaLink(run.sha, null) : dash,
-        ' ',
-        h('span', null, run.subject ?? ''),
-        h('div', { class: 'muted small' }, `${t(`kind.${run.kind}`)} · ${t(`trigger.${run.trigger}`)}`),
-      ),
-      h('td', null, ms === null ? dash : duration(ms)),
-      h('td', null, relativeTime(run.startedAt ?? run.createdAt)),
+  let filter = 'all';
+  const tbody = h('tbody');
+  const hasMixed = runs.some((r) => r.status === 'success') && runs.some((r) => r.status === 'failed' || r.status === 'cancelled');
+  const showFilter = runs.length > 3 || hasMixed;
+
+  const renderRows = () => {
+    const filtered = runs.filter((r) => {
+      if (filter === 'success') return r.status === 'success';
+      if (filter === 'failed') return r.status === 'failed' || r.status === 'cancelled';
+      return true;
+    });
+    tbody.replaceChildren(
+      ...filtered.map((run) => {
+        const ms = run.startedAt && run.finishedAt ? new Date(run.finishedAt) - new Date(run.startedAt) : null;
+        const open = () => {
+          if (onSelect) onSelect(run.id);
+          else location.hash = `#/p/${project}/r/${run.id}`;
+        };
+        return h(
+          'tr',
+          { class: `clickable ${run.id === selected ? 'selected' : ''}`, onclick: open },
+          h('td', null, pill(run.status)),
+          h(
+            'td',
+            null,
+            run.sha ? shaLink(run.sha, repoCommitUrl(repo, run.sha)) : dash,
+            ' ',
+            h('span', null, run.subject ?? ''),
+            h('div', { class: 'muted small' }, `${t(`kind.${run.kind}`)} · ${t(`trigger.${run.trigger}`)}`),
+          ),
+          h('td', null, ms === null ? dash : duration(ms)),
+          h('td', null, relativeTime(run.startedAt ?? run.createdAt)),
+        );
+      }),
     );
-  });
+  };
+
+  renderRows();
+
+  let filterBar = null;
+  if (showFilter) {
+    const btns = [
+      ['all', t('filterAll')],
+      ['success', t('filterSuccess')],
+      ['failed', t('filterFailed')],
+    ].map(([key, label]) => {
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          class: key === filter ? 'active' : '',
+          onclick: () => {
+            filter = key;
+            btns.forEach((b, i) => b.classList.toggle('active', ['all', 'success', 'failed'][i] === filter));
+            renderRows();
+          },
+        },
+        label,
+      );
+      return btn;
+    });
+    filterBar = h('div', { class: 'hist-filter seg-tabs mini' }, ...btns);
+  }
+
   return h(
     'div',
     { class: 'table-wrap' },
+    filterBar,
     h(
       'table',
       null,
       h('thead', null, h('tr', null, h('th', null, t('status')), h('th', null, t('commit')), h('th', null, t('duration')), h('th', null, t('when')))),
-      h('tbody', null, rows),
+      tbody,
     ),
   );
 }
 
-export function releasesTable(releases, { onRollback, busy }) {
+export function releasesTable(releases, { onRollback, busy, repo = null }) {
   const rows = releases.map((r) =>
     h(
       'tr',
@@ -742,7 +962,7 @@ export function releasesTable(releases, { onRollback, busy }) {
       h(
         'td',
         null,
-        shaLink(r.sha, null),
+        shaLink(r.sha, repoCommitUrl(repo, r.sha)),
         ' ',
         r.subject ?? '',
         h('div', { class: 'muted small' }, `${t('by')} ${r.author ?? ''} · ${relativeTime(r.builtAt)}`),
@@ -768,7 +988,29 @@ export function releasesTable(releases, { onRollback, busy }) {
   return h('div', { class: 'table-wrap' }, h('table', null, h('tbody', null, rows)));
 }
 
-export function deployProgressCard(run, timings, { now = Date.now() } = {}) {
+export function archiveRunBanner(run, { liveRunning = false, repo = null, onBackToLatest } = {}) {
+  if (!run) return null;
+  const when = relativeTime(run.startedAt ?? run.createdAt);
+  return h(
+    'div',
+    { class: 'archive-banner' },
+    h(
+      'div',
+      { class: 'archive-banner-left' },
+      icon('history', 'ico-sm'),
+      h('span', null, t('viewingPastRun', '', when)),
+      run.sha ? shaLink(run.sha, repoCommitUrl(repo, run.sha)) : null,
+      liveRunning
+        ? h('span', { class: 'summary-chip warn' }, h('i', { class: 'dot warn pulse' }), t('newDeployRunning'))
+        : null,
+    ),
+    onBackToLatest
+      ? h('button', { type: 'button', class: 'btn primary', onclick: onBackToLatest }, icon('arrowLeft', 'ico-sm'), t('backToLatest'))
+      : null,
+  );
+}
+
+export function deployProgressCard(run, timings, { now = Date.now(), repo = null } = {}) {
   if (!run) return null;
   const prog = computeRunProgress(run, timings, now);
   const dt = computeDowntimeMs(run, now);
@@ -807,7 +1049,7 @@ export function deployProgressCard(run, timings, { now = Date.now() } = {}) {
         { class: 'deploy-progress-title' },
         h('i', { class: 'dot warn pulse' }),
         h('strong', null, stepText),
-        run.sha ? shaLink(run.sha, null) : null,
+        run.sha ? shaLink(run.sha, repoCommitUrl(repo, run.sha)) : null,
         run.subject ? h('span', { class: 'muted small' }, run.subject) : null,
       ),
       h(
@@ -825,7 +1067,7 @@ export function deployProgressCard(run, timings, { now = Date.now() } = {}) {
   );
 }
 
-export function deploySummaryCard(run, analysis, { onRetry, onRetryFromStep, onShowDiff, onJumpToError } = {}) {
+export function deploySummaryCard(run, analysis, { onRetry, onRetryFromStep, onShowDiff, onJumpToError, repo = null } = {}) {
   if (!run) return null;
   const totalMs = run.startedAt && run.finishedAt ? new Date(run.finishedAt) - new Date(run.startedAt) : null;
   const dt = computeDowntimeMs(run);
@@ -888,7 +1130,7 @@ export function deploySummaryCard(run, analysis, { onRetry, onRetryFromStep, onS
         'div',
         { class: 'deploy-summary-title' },
         pill(run.status),
-        run.sha ? shaLink(run.sha, null) : null,
+        run.sha ? shaLink(run.sha, repoCommitUrl(repo, run.sha)) : null,
         run.subject ? h('strong', null, run.subject) : null,
         run.author ? h('span', { class: 'muted small' }, `${t('by')} ${run.author}`) : null,
       ),
@@ -946,7 +1188,7 @@ export function pendingChangesBanner(pending, { busy = false, onDeploy, onCustom
             h(
               'div',
               { class: 'diff-row' },
-              h('span', { class: 'sha' }, c.h),
+              shaLink(c.h, null),
               h('span', { class: 'muted' }, c.author),
               h('span', null, c.subject),
             ),
