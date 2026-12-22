@@ -119,6 +119,8 @@ Open `http://127.0.0.1:6767/`. For nginx, HTTPS, `sudoers`, and GitHub deploy ke
 | Command | Purpose |
 | --- | --- |
 | `deployed init [--config path]` | Interactive setup wizard (`node-releases`, `node-inplace`, `python-systemd`, `docker-compose`, `custom`, optional nginx snippet) |
+| `deployed add [--config path]` | Add another project (isolated deploy user, optional SSH deploy key, nginx + certbot, sudoers) |
+| `deployed doctor [--config path] [--fix]` | Diagnose and repair permissions, `sudoers`, `git` access, and `credential.useHttpPath` |
 | `deployed set-password [--config path]` | Set or change the admin password in the config file and restart the service |
 | `deployed check [--config path]` | Validate configuration and report all errors at once |
 | `deployed serve [--config path]` | Start the daemon, monitor, and web server |

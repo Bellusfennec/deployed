@@ -6,8 +6,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=deploy
-Group=deploy
+User=deployed
+Group=deployed
 WorkingDirectory=/opt/deployed
 Environment=NODE_ENV=production
 ExecStart=/usr/bin/node /opt/deployed/bin/deployed.mjs serve --config /etc/deployed/deployed.json

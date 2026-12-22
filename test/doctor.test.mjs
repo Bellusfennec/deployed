@@ -193,6 +193,32 @@ describe('doctor diagnostics', () => {
     assert.ok(!cmds.some((c) => c.includes(' --fix ')));
   });
 
+  it('extractSudoCommands and renderSudoers support sudo -u <user> rules', () => {
+    const cfg = normalizeConfig({
+      auth: false,
+      projects: [
+        {
+          id: 'rt',
+          repo: 'https://github.com/org/rt.git',
+          strategy: 'command',
+          workdir: '/var/lib/deployed/work/rt',
+          steps: [
+            { run: 'sudo -u rounds-deploy /opt/apps/rt/deploy/server/deploy-rt.sh "$DEPLOY_SHA"' },
+            { run: 'sudo -u zerda-deploy /usr/bin/git -C /opt/zerda pull --ff-only' },
+          ],
+        },
+      ],
+    });
+    const cmds = extractSudoCommands(cfg);
+    assert.deepEqual(cmds, [
+      { runAs: 'rounds-deploy', cmd: '/opt/apps/rt/deploy/server/deploy-rt.sh *' },
+      { runAs: 'zerda-deploy', cmd: '/usr/bin/git -C /opt/zerda pull --ff-only' },
+    ]);
+    const txt = renderSudoers('deployed', cmds);
+    assert.match(txt, /deployed ALL=\(rounds-deploy\) NOPASSWD: \/opt\/apps\/rt\/deploy\/server\/deploy-rt\.sh \*/);
+    assert.match(txt, /deployed ALL=\(zerda-deploy\) NOPASSWD: \/usr\/bin\/git -C \/opt\/zerda pull --ff-only/);
+  });
+
   it('POST /api/doctor/fix invokes onDoctorFix and returns updated report', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'deployed-doc-fix-api-'));
     const cfg = normalizeConfig({

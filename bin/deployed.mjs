@@ -4,6 +4,7 @@
 //   deployed serve [--config deployed.json]         run the daemon
 //   deployed check [--config deployed.json]         validate the configuration and exit
 //   deployed init  [--config deployed.json]         interactive setup wizard
+//   deployed add   [--config deployed.json]         add another project to an existing setup
 //   deployed set-password [--config deployed.json]  set or change admin password
 //   deployed doctor [--config deployed.json] [--fix]  check (or fix) permissions, git & sudo
 //   deployed update                                 pull latest deployed and restart service
@@ -16,6 +17,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { runAdd } from '../src/add.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { ConfigError, loadConfig, normalizeConfig, readRawConfig, saveRawConfig } from '../src/config.mjs';
 import { diagnoseAll, fixAll, runWebDoctorFix } from '../src/doctor.mjs';
@@ -799,6 +801,10 @@ async function main() {
     await runInit(configPath);
     return;
   }
+  if (command === 'add') {
+    await runAdd(configPath, { binPath: join(root, 'bin', 'deployed.mjs') });
+    return;
+  }
   if (command === 'set-password') {
     await runSetPassword(configPath);
     return;
@@ -812,7 +818,7 @@ async function main() {
     return;
   }
   if (command !== 'serve' && command !== 'check') {
-    console.error('usage: deployed serve|check|init|set-password|doctor [--config deployed.json] | deployed update | deployed hash-password');
+    console.error('usage: deployed serve|check|init|add|set-password|doctor [--config deployed.json] | deployed update | deployed hash-password');
     process.exit(2);
   }
   const config = await loadConfig(configPath);

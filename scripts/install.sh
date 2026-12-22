@@ -7,7 +7,7 @@ set -euo pipefail
 INSTALL_DIR="${DEPLOYED_DIR:-/opt/deployed}"
 CONFIG_DIR="${DEPLOYED_CONFIG_DIR:-/etc/deployed}"
 DATA_DIR="${DEPLOYED_DATA_DIR:-/var/lib/deployed}"
-SERVICE_USER="${DEPLOYED_USER:-deploy}"
+SERVICE_USER="${DEPLOYED_USER:-deployed}"
 REPO_URL="${DEPLOYED_REPO:-https://github.com/Bellusfennec/deployed.git}"
 
 echo "==> Checking prerequisites (node >= 22, git)..."

@@ -359,7 +359,7 @@ export async function diagnoseAll(config) {
   };
 }
 
-async function detectServiceUser(explicitUser, serviceFile) {
+export async function detectServiceUser(explicitUser, serviceFile) {
   if (explicitUser) return explicitUser;
   try {
     const text = await readFile(serviceFile, 'utf8');
@@ -371,7 +371,7 @@ async function detectServiceUser(explicitUser, serviceFile) {
   return 'deploy';
 }
 
-async function resolveUserDetails(user) {
+export async function resolveUserDetails(user) {
   const { stdout: uidOut } = await execFileAsync('id', ['-u', user], { timeout: 5000 });
   const { stdout: gidOut } = await execFileAsync('id', ['-g', user], { timeout: 5000 });
   const { stdout: passwdOut } = await execFileAsync('getent', ['passwd', user], { timeout: 5000 });
@@ -407,17 +407,26 @@ async function ensureSupplementaryGroupInUnit(serviceFile, groupName, log) {
   return true;
 }
 
-/** Collects exact sudo commands from project steps, controllable units, and safe web --fix-perms. */
+/** Collects exact sudo commands (including `sudo -u <user>`) from project steps, controllable units, and safe web --fix-perms. */
 export function extractSudoCommands(config, { configPath = null, binPath = null, nodePath = process.execPath } = {}) {
-  const cmds = new Set();
-  const addCmd = (raw) => {
-    const trimmed = raw.trim();
+  const seen = new Set();
+  const entries = [];
+  const pushEntry = (runAs, rawCmd) => {
+    const trimmed = rawCmd.trim();
     if (!trimmed || /[\u0000-\u001f]/u.test(trimmed)) return;
+    let cmd = '';
     if (/^systemctl(?:\s|$)/u.test(trimmed)) {
-      cmds.add(`/usr/bin/${trimmed}`);
+      cmd = `/usr/bin/${trimmed}`;
     } else if (trimmed.startsWith('/')) {
-      cmds.add(trimmed);
+      cmd = trimmed;
+    } else {
+      return;
     }
+    const normalized = cmd.replace(/\s+"?\$[A-Za-z_][A-Za-z0-9_]*"?(?=\s|$)/gu, ' *').replace(/(\s+\*)+$/u, ' *');
+    const key = `${runAs}\0${normalized}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push(runAs === 'root' ? normalized : { runAs, cmd: normalized });
   };
   for (const project of config.projects ?? []) {
     const stepLists = [project.preDeploy, project.steps, project.postDeploy, project.rollbackSteps];
@@ -425,15 +434,21 @@ export function extractSudoCommands(config, { configPath = null, binPath = null,
       for (const step of list ?? []) {
         if (typeof step?.run !== 'string') continue;
         for (const seg of step.run.split(/\s*(?:&&|\|\||;)\s*/u)) {
-          const m = /^sudo(?:\s+-n)?\s+(.+)$/u.exec(seg.trim());
-          if (m) addCmd(m[1]);
+          const s = seg.trim();
+          const mUser = /^sudo(?:\s+-n)?\s+-u\s+([a-z_][a-z0-9_-]*)\s+(.+)$/u.exec(s);
+          if (mUser) {
+            pushEntry(mUser[1], mUser[2]);
+            continue;
+          }
+          const m = /^sudo(?:\s+-n)?\s+(.+)$/u.exec(s);
+          if (m) pushEntry('root', m[1]);
         }
       }
     }
     for (const u of project.units ?? []) {
       if (u?.allowControl === true && u.unit) {
         for (const act of ['start', 'stop', 'restart']) {
-          cmds.add(`/usr/bin/systemctl ${act} ${u.unit}`);
+          pushEntry('root', `systemctl ${act} ${u.unit}`);
         }
       }
     }
@@ -441,7 +456,7 @@ export function extractSudoCommands(config, { configPath = null, binPath = null,
   for (const u of config.monitor?.units ?? []) {
     if (u?.allowControl === true && u.unit) {
       for (const act of ['start', 'stop', 'restart']) {
-        cmds.add(`/usr/bin/systemctl ${act} ${u.unit}`);
+        pushEntry('root', `systemctl ${act} ${u.unit}`);
       }
     }
   }
@@ -450,9 +465,9 @@ export function extractSudoCommands(config, { configPath = null, binPath = null,
     typeof binPath === 'string' && binPath.startsWith('/') &&
     typeof nodePath === 'string' && nodePath.startsWith('/')
   ) {
-    cmds.add(`${nodePath} ${binPath} doctor --fix-perms --config ${configPath}`);
+    pushEntry('root', `${nodePath} ${binPath} doctor --fix-perms --config ${configPath}`);
   }
-  return [...cmds];
+  return entries;
 }
 
 /** Escapes special sudoers(5) command characters (\, :, =, ,). */
@@ -460,12 +475,16 @@ export function escapeSudoersCmd(cmd) {
   return cmd.replace(/[\\,:=]/gu, (ch) => `\\${ch}`);
 }
 
-/** Renders a sudoers.d drop-in file for `user` and explicit `commands`. */
+/** Renders a sudoers.d drop-in file for `user` and explicit commands (plain string for root, or { runAs, cmd }). */
 export function renderSudoers(user, commands, { includeListpw = true } = {}) {
   const lines = ['# Managed by deployed doctor --fix'];
   if (includeListpw) lines.push(`Defaults:${user} listpw=never`);
-  for (const cmd of commands) {
-    lines.push(`${user} ALL=(root) NOPASSWD: ${escapeSudoersCmd(cmd)}`);
+  for (const entry of commands) {
+    if (typeof entry === 'string') {
+      lines.push(`${user} ALL=(root) NOPASSWD: ${escapeSudoersCmd(entry)}`);
+    } else if (entry && typeof entry.runAs === 'string' && typeof entry.cmd === 'string') {
+      lines.push(`${user} ALL=(${entry.runAs}) NOPASSWD: ${escapeSudoersCmd(entry.cmd)}`);
+    }
   }
   return `${lines.join('\n')}\n`;
 }
@@ -591,6 +610,45 @@ export async function fixAll(
     }
   }
 
+  const { chown } = await import('node:fs/promises');
+
+  // Ensure config dir/file and dataDir are accessible by the service user.
+  if (configPath && typeof configPath === 'string' && configPath.startsWith('/')) {
+    const cfgDir = dirname(configPath);
+    if ((await probePath(cfgDir, fsConstants.F_OK)) === 'ok') {
+      await chown(cfgDir, 0, details.gid).catch(() => {});
+      await chmod(cfgDir, 0o750).catch(() => {});
+    }
+    if ((await probePath(configPath, fsConstants.F_OK)) === 'ok') {
+      await chown(configPath, 0, details.gid).catch(() => {});
+      await chmod(configPath, 0o640).catch(() => {});
+    }
+  }
+  if (config.dataDir) {
+    const dataAbs = resolve(config.dataDir);
+    await mkdir(dataAbs, { recursive: true }).catch(() => {});
+    await execFileAsync('chown', ['-R', `${details.uid}:${details.gid}`, dataAbs], { timeout: 15_000 }).catch(() => {});
+  }
+
+  // If 2+ HTTPS repos share a host (e.g. github.com), enable credential.useHttpPath so per-repo tokens never collide.
+  const hostCounts = new Map();
+  for (const p of config.projects ?? []) {
+    if (typeof p?.repo === 'string' && p.repo.startsWith('https://')) {
+      try {
+        const h = new URL(p.repo).host.toLowerCase();
+        hostCounts.set(h, (hostCounts.get(h) ?? 0) + 1);
+      } catch {
+        /* ignore malformed url */
+      }
+    }
+  }
+  if ([...hostCounts.values()].some((n) => n >= 2)) {
+    const gitEnv = { ...process.env, HOME: details.home };
+    const gitOpts = { uid: details.uid, gid: details.gid, env: gitEnv, timeout: 10_000 };
+    await execFileAsync('git', ['config', '--global', 'credential.useHttpPath', 'true'], gitOpts).catch(() => {});
+    log(`Enabled git credential.useHttpPath=true for ${details.user} (multiple HTTPS repos on one host)`);
+  }
+
   const sudoCmds = permsOnly ? [] : extractSudoCommands(config, { configPath, binPath, nodePath });
   if (sudoCmds.length > 0) {
     const tmpPath = `${sudoersFile}.${process.pid}.tmp`;
@@ -602,6 +660,7 @@ export async function fixAll(
         await writeFile(tmpPath, renderSudoers(details.user, sudoCmds, { includeListpw: false }), { encoding: 'utf8', mode: 0o440 });
         await execFileAsync('visudo', ['-cf', tmpPath], { timeout: 10_000 });
       }
+      await chown(tmpPath, 0, 0);
       await chmod(tmpPath, 0o440);
       await rename(tmpPath, sudoersFile);
       log(`Updated ${sudoersFile} (${sudoCmds.length} NOPASSWD rule(s) validated with visudo)`);
