@@ -294,6 +294,19 @@ const PATHS = {
   zap: [
     ['polygon', { points: '13 2 3 14 12 14 11 22 21 10 12 10 13 2' }],
   ],
+  monitor: [
+    ['rect', { x: '2', y: '3', width: '20', height: '14', rx: '2', ry: '2' }],
+    ['line', { x1: '8', y1: '21', x2: '16', y2: '21' }],
+    ['line', { x1: '12', y1: '17', x2: '12', y2: '21' }],
+  ],
+  xCircle: [
+    ['circle', { cx: '12', cy: '12', r: '10' }],
+    ['line', { x1: '15', y1: '9', x2: '9', y2: '15' }],
+    ['line', { x1: '9', y1: '9', x2: '15', y2: '15' }],
+  ],
+  chevronRight: [
+    ['polyline', { points: '9 18 15 12 9 6' }],
+  ],
 };
 
 export function icon(name, cls = 'ico') {

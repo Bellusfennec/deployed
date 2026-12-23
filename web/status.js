@@ -1,4 +1,5 @@
 import { fmtDateTime, fmtRelative, fmtSec, getLang, setLang, t } from './i18n.js';
+import { icon } from './icons.js';
 
 try {
   const savedTheme = localStorage.getItem('deployed.theme');
@@ -83,31 +84,50 @@ function levelLabel(level) {
   return t('statusPending');
 }
 
+function themeIconName() {
+  const cur = document.documentElement.dataset.theme;
+  if (cur === 'light') return 'sun';
+  if (cur === 'dark') return 'moon';
+  return 'monitor';
+}
+
 function render(data) {
   lastData = data;
   document.title = `${data.title || 'Status'} · Status`;
-  const isLight = document.documentElement.dataset.theme === 'light';
-  const themeBtn = h('button', {
-    type: 'button',
-    class: 'btn ghost status-ctrl-btn',
-    title: t('statusThemeToggle'),
-    text: isLight ? '🌙' : '☀️',
-  });
+  const curTheme = document.documentElement.dataset.theme || 'auto';
+  const themeBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn ghost status-ctrl-btn icon-only',
+      title: `${t('statusThemeToggle')}: ${curTheme}`,
+      'aria-label': `${t('statusThemeToggle')}: ${curTheme}`,
+    },
+    icon(themeIconName(), 'ico-sm'),
+  );
   themeBtn.addEventListener('click', () => {
-    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-    document.documentElement.dataset.theme = next;
+    const order = [null, 'light', 'dark'];
+    const cur = document.documentElement.dataset.theme ?? null;
+    const next = order[(order.indexOf(cur) + 1) % 3];
+    if (next) document.documentElement.dataset.theme = next;
+    else delete document.documentElement.dataset.theme;
     try {
-      localStorage.setItem('deployed.theme', next);
+      if (next) localStorage.setItem('deployed.theme', next);
+      else localStorage.removeItem('deployed.theme');
     } catch {
       /* ignore */
     }
     if (lastData) render(lastData);
   });
-  const langBtn = h('button', {
-    type: 'button',
-    class: 'btn ghost status-ctrl-btn mono',
-    text: getLang() === 'ru' ? 'EN' : 'RU',
-  });
+  const langBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn ghost status-ctrl-btn mono',
+    },
+    icon('globe', 'ico-sm'),
+    getLang() === 'ru' ? 'EN' : 'RU',
+  );
   langBtn.addEventListener('click', () => {
     setLang(getLang() === 'ru' ? 'en' : 'ru');
     if (lastData) render(lastData);
@@ -136,7 +156,7 @@ function render(data) {
     h(
       'div',
       { class: 'status-banner' },
-      h('i', { class: `dot ${data.overall === 'ok' ? 'ok' : data.overall === 'warn' ? 'warn' : data.overall === 'bad' ? 'bad' : 'muted'}` }),
+      icon(data.overall === 'ok' ? 'shieldCheck' : data.overall === 'warn' ? 'alertTriangle' : data.overall === 'bad' ? 'shieldAlert' : 'activity', 'ico'),
       h('strong', { text: overallText(data.overall) }),
     ),
   );

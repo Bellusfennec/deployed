@@ -770,8 +770,8 @@ export class LogView {
           h('i', { class: `dot ${dotCls}` }),
           h('span', { class: 'log-step-title' }, `${sec.stepNum}. ${label}`),
           sec.digest ? h('span', { class: 'log-step-digest' }, sec.digest) : null,
-          sec.warnings > 0 ? h('span', { class: 'log-step-warn' }, `⚠ ${t('warningsCount', sec.warnings)}`) : null,
-          sec.errors > 0 ? h('span', { class: 'log-step-err' }, `✕ ${sec.errors}`) : null,
+          sec.warnings > 0 ? h('span', { class: 'log-step-warn' }, icon('alertTriangle', 'ico-sm'), t('warningsCount', sec.warnings)) : null,
+          sec.errors > 0 ? h('span', { class: 'log-step-err' }, icon('xCircle', 'ico-sm'), String(sec.errors)) : null,
           h('span', { class: 'log-step-meta' }, metaText),
         );
         const headRow = extLink ? h('div', { class: 'log-step-row' }, head, extLink) : head;
@@ -1091,7 +1091,7 @@ export function deploySummaryCard(run, analysis, { onRetry, onRetryFromStep, onS
   if (dt) chips.push(h('span', { class: 'summary-chip' }, `${t('downtimeLabel')}: ${fmtSec(dt.ms / 1000)}`));
   chips.push(h('span', { class: `summary-chip ${failedIdx >= 0 ? 'bad' : 'ok'}` }, t('stepsPassed', okCount, steps.length)));
   if (skippedCount > 0) chips.push(h('span', { class: 'summary-chip' }, t('stepsSkipped', skippedCount)));
-  if (warnings > 0) chips.push(h('span', { class: 'summary-chip warn' }, `⚠ ${t('warningsCount', warnings)}`));
+  if (warnings > 0) chips.push(h('span', { class: 'summary-chip warn' }, icon('alertTriangle', 'ico-sm'), t('warningsCount', warnings)));
   if (migrations.length > 0) {
     chips.push(h('span', { class: 'summary-chip ok', title: migrations.join('\n') }, `${t('migrationsApplied', migrations.length)}: ${migrations[0]}${migrations.length > 1 ? ` +${migrations.length - 1}` : ''}`));
   }

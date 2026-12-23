@@ -257,8 +257,8 @@ function openCommandPalette() {
       : []),
     {
       cat: t('actionRun'),
-      label: t('theme'),
-      ico: 'sun',
+      label: `${t('theme')}: ${document.documentElement.dataset.theme || 'auto'}`,
+      ico: themeIconName(),
       run: () => cycleTheme(),
     },
     {
@@ -405,6 +405,13 @@ function applyUiConfig(ui = {}) {
   }
 }
 
+function themeIconName() {
+  const cur = document.documentElement.dataset.theme;
+  if (cur === 'light') return 'sun';
+  if (cur === 'dark') return 'moon';
+  return 'monitor';
+}
+
 function cycleTheme() {
   const order = [null, 'light', 'dark'];
   const cur = document.documentElement.dataset.theme ?? null;
@@ -420,11 +427,11 @@ function loginView() {
   const form = h(
     'form',
     { class: 'login' },
-    h('h1', null, meta?.ui?.title || 'deployed'),
+    h('h1', { class: 'k-ico' }, icon('brand', 'ico-brand'), meta?.ui?.title || 'deployed'),
     h('p', { class: 'muted small' }, t('signInHint')),
     h('div', { class: 'field' }, h('label', { for: 'pw' }, t('password')), input),
     error,
-    h('button', { class: 'btn primary', type: 'submit' }, t('signIn')),
+    h('button', { class: 'btn primary', type: 'submit' }, icon('lock', 'ico-sm'), t('signIn')),
   );
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -568,14 +575,13 @@ function buildHeader({ projectId, activeTab, signedIn }) {
       'aria-label': themeLabel(),
       onclick: () => {
         cycleTheme();
-        const isLight = document.documentElement.dataset.theme === 'light';
         const lbl = themeLabel();
         themeBtn.title = lbl;
         themeBtn.setAttribute('aria-label', lbl);
-        themeBtn.replaceChildren(icon(isLight ? 'sun' : 'moon', 'ico-sm'));
+        themeBtn.replaceChildren(icon(themeIconName(), 'ico-sm ico-pop'));
       },
     },
-    icon(document.documentElement.dataset.theme === 'light' ? 'sun' : 'moon', 'ico-sm'),
+    icon(themeIconName(), 'ico-sm'),
   );
 
   const isMac = /Mac|iPhone|iPad/iu.test(navigator.platform || navigator.userAgent);
@@ -4739,9 +4745,9 @@ function fleetView(hdr) {
             : h(
                 'div',
                 { class: 'fleet-metrics mono small' },
-                h('span', null, `CPU ${hInfo.cpu != null ? `${hInfo.cpu}%` : '—'}`),
-                h('span', null, `RAM ${hInfo.ram_pct != null ? `${hInfo.ram_pct}%` : '—'}`),
-                h('span', null, `Disk ${hInfo.disk_pct != null ? `${hInfo.disk_pct}%` : '—'}`),
+                h('span', { class: 'k-ico' }, icon('cpu', 'ico-sm'), `${hInfo.cpu != null ? `${hInfo.cpu}%` : '—'}`),
+                h('span', { class: 'k-ico' }, icon('memory', 'ico-sm'), `${hInfo.ram_pct != null ? `${hInfo.ram_pct}%` : '—'}`),
+                h('span', { class: 'k-ico' }, icon('hardDrive', 'ico-sm'), `${hInfo.disk_pct != null ? `${hInfo.disk_pct}%` : '—'}`),
                 n.ms != null && !n.local ? h('span', { class: 'muted' }, `${n.ms}ms`) : null,
               ),
           h('div', { class: 'fleet-projs' }, ...(projChips.length ? projChips : [h('span', { class: 'muted small' }, t('fleetNoProjects'))])),
@@ -4870,14 +4876,14 @@ function overviewView(hdr) {
             h(
               'div',
               { class: 'overview-meta mono small muted' },
-              h('span', null, p.deployed?.sha ? p.deployed.sha.slice(0, 7) : '—'),
-              p.autoDeployPaused ? h('span', { class: 'badge-mini badge-ref' }, t('pausedBadge')) : null,
+              h('span', { class: 'k-ico' }, icon('gitCommit', 'ico-sm'), p.deployed?.sha ? p.deployed.sha.slice(0, 7) : '—'),
+              p.autoDeployPaused ? h('span', { class: 'badge-mini badge-ref' }, icon('pause', 'ico-sm'), t('pausedBadge')) : null,
               ahead ? h('span', { class: 'badge-mini badge-action' }, t('overviewAhead', 1)) : h('span', null, t('overviewUpToDate')),
             ),
             h(
               'div',
               { class: 'overview-foot' },
-              h('a', { class: 'btn ghost', href: `#/p/${p.id}` }, t('overviewOpen')),
+              h('a', { class: 'btn ghost', href: `#/p/${p.id}` }, t('overviewOpen'), icon('chevronRight', 'ico-sm')),
               h(
                 'button',
                 {

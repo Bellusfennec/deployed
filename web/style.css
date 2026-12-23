@@ -2601,3 +2601,32 @@ mark.log-hl {
     width: 100%;
   }
 }
+
+/* ---- Theme icon pop & crisp icon alignment ---- */
+@keyframes ico-pop {
+  0% { transform: scale(0.7) rotate(-18deg); opacity: 0.4; }
+  70% { transform: scale(1.12) rotate(4deg); opacity: 1; }
+  100% { transform: scale(1) rotate(0deg); opacity: 1; }
+}
+.ico-pop {
+  animation: ico-pop 220ms ease-out;
+}
+.log-step-warn,
+.log-step-err,
+.summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.status-banner .ico {
+  flex-shrink: 0;
+}
+.status-ok .status-banner .ico {
+  color: var(--ok);
+}
+.status-warn .status-banner .ico {
+  color: var(--warn);
+}
+.status-bad .status-banner .ico {
+  color: var(--bad);
+}
