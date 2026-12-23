@@ -440,6 +440,8 @@ const DICT = {
     statusNow: 'Now',
     statusRecentIncidents: 'Recent incidents (7d)',
     statusOngoing: 'Ongoing',
+    statusDisruption: 'Service disruption',
+    statusDeploy: 'Scheduled deploy',
     statusNoServices: 'No services published.',
     statusUnavailable: 'Status page unavailable',
     // Jobs / Cron (#9)
@@ -943,6 +945,8 @@ const DICT = {
     statusNow: 'Сейчас',
     statusRecentIncidents: 'Недавние инциденты (7д)',
     statusOngoing: 'Активен',
+    statusDisruption: 'Сбой сервиса',
+    statusDeploy: 'Обновление (деплой)',
     statusNoServices: 'Нет опубликованных сервисов.',
     statusUnavailable: 'Статус-страница недоступна',
     // Jobs / Cron (#9)
@@ -1070,8 +1074,17 @@ export function fmtSec(s) {
   return Math.floor(s / 86400) + 'd ' + Math.floor((s % 86400) / 3600) + 'h';
 }
 
-export function fmtDateTime(epochSec) {
-  return new Date(epochSec * 1000).toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-GB', tzOpts({
+export function fmtDateTime(input) {
+  let d;
+  if (typeof input === 'number' && Number.isFinite(input)) {
+    d = new Date(input >= 1e12 ? input : input * 1000);
+  } else if (typeof input === 'string' && input.trim()) {
+    d = new Date(input);
+  } else {
+    return '—';
+  }
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString(lang === 'ru' ? 'ru-RU' : 'en-GB', tzOpts({
     day: '2-digit',
     month: '2-digit',
     hour: '2-digit',

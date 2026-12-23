@@ -113,8 +113,8 @@ function render(data) {
             h(
               'div',
               { class: `status-inc-row${inc.ongoing ? ' ongoing' : ''}` },
-              h('span', { class: 'mono', text: fmtDateTime(inc.start * 1000) }),
-              h('span', { text: inc.cause || 'Service disruption' }),
+              h('span', { class: 'mono', text: fmtDateTime(inc.start) }),
+              h('span', { text: inc.isDeploy ? t('statusDeploy') : t('statusDisruption') }),
               h('span', { class: 'mono dim', text: inc.ongoing ? t('statusOngoing') : fmtSec(inc.duration || 0) }),
             ),
           ),

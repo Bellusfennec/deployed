@@ -1263,9 +1263,10 @@ export class Monitor {
       const incidents = rawIncidents.slice(0, 10).map((inc) => ({
         start: inc.start,
         end: inc.end,
-        duration: inc.duration,
+        duration: inc.dur ?? Math.max(0, (inc.end ?? inc.start) - inc.start),
         ongoing: Boolean(inc.ongoing),
-        cause: inc.cause === 'Service degraded' || inc.cause === 'Downtime' ? inc.cause : 'Service disruption',
+        isDeploy: Boolean(inc.is_deploy),
+        cause: inc.is_deploy ? 'deploy' : 'disruption',
       }));
 
       services.push({
