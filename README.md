@@ -24,8 +24,10 @@ git push ──► deployed polls remote (git ls-remote)
 - Runs one deploy at a time per project (`concurrency` controls how many projects run together). Newer commits wait instead of piling up a queue.
 - Supports two deploy modes: `releases` (builds into a new folder per commit and switches the `current` symlink atomically) and `command` (updates a persistent clone and runs your scripts, with optional `autoRollback`).
 - Streams logs over SSE with secret redaction, ANSI stripping, noise filtering, custom regex rules, search, and step-duration charts (`bars`, `line`, `stats`).
-- Runs a background monitor for host vitals, gateway, LAN hosts, external internet, TLS expiry, and per-project check chains (`systemd`, `http`, `tcp`, `dns`, `command`) with root-cause diagnosis and incident history.
-- Shows systemd unit status, `journalctl` output, and whitelisted log files, with optional `Start`/`Stop`/`Restart` buttons and an in-browser Form/JSON config editor.
+- Runs a background monitor for host vitals, gateway, LAN hosts, external internet, TLS expiry, and per-project check chains (`systemd`, `http`, `tcp`, `dns`, `command`) with root-cause diagnosis, incident history, and vertical deploy/rollback markers on charts.
+- Shows systemd unit status, `journalctl` output, and whitelisted log files with live SSE streaming (`journalctl -f` / `tail -f`), optional `Start`/`Stop`/`Restart` buttons, and an in-browser Form/JSON config editor.
+- Supports 1-click auto-deploy pause, targeted tag/branch/commit deploys (`Deploy ref…`), custom one-click project `actions` (runbooks), and an in-browser `.env` editor (with `.bak` backup and `Save & Restart`).
+- Includes an opt-in public status page (`/status`) with SVG status badges (`/api/badge/:id.svg`), built-in scheduled cron `jobs` with live logs, and a multi-server `fleet` view aggregating remote `deployed` nodes over read-only Bearer tokens.
 
 ## Screenshots
 
@@ -149,6 +151,8 @@ One JSON file. Unknown keys are ignored; `deployed check` validates all fields b
 | `selfUpdate` | `{ "autoReloadCode": true, "allowWebUpdate": true }` | Restart between deploys when code changes on disk; show Update button in header |
 | `ui` | `{}` | Interface options (see below) |
 | `monitor` | `{}` | Host and network monitoring (see below) |
+| `jobs` | `[]` | Built-in scheduled cron jobs with history and live logs (see below) |
+| `fleet` | `{}` | Multi-server fleet view and read-only Bearer `apiToken` (see below) |
 | `projects` | required | List of projects |
 
 ### Interface (`ui`)
@@ -180,6 +184,7 @@ One JSON file. Unknown keys are ignored; `deployed check` validates all fields b
 | `external` | `{ "enabled": true, "tcp": { "host": "1.1.1.1", "port": 443 }, "dns": "ya.ru", "http": "https://ya.ru/" }` | External internet probes (set any field to `null` to skip) |
 | `units` | `[]` | Shared systemd units: `["nginx.service"]` or `[{ "id": "nginx", "unit": "nginx.service", "allowControl": false }]` |
 | `logs` | `{}` | Global log files: `{ "nginx": "/var/log/nginx/error.log" }` |
+| `publicStatus` | `false` | `true` or `{ "enabled": true, "title"?, "description"?, "projects"? }` — enables unauthenticated `/status`, `/api/public/status`, `/api/badge.svg`, and `/api/badge/:id.svg` (no internal IPs, paths, or raw errors) |
 
 ### Projects (`projects[]`)
 
@@ -203,8 +208,51 @@ One JSON file. Unknown keys are ignored; `deployed check` validates all fields b
 | `logs` | `{}` | Log files shown in the nav bar (optional `"step"` links a status dot) |
 | `monitor` | none | `{ "chain": [...], "dependencies": [...], "tls": { "host", "port": 443, "warnDays": 14 }, "diagnosisRules": [...] }` |
 | `env` / `envFile` | `{}` / none | Environment variables; `*SECRET*`, `*TOKEN*`, `*PASSWORD*`, `*KEY*` values are redacted in logs |
+| `allowEnvEdit` | `true` | Enable in-browser `.env` editor (`.bak` backup + `Save & Restart`) when `envFile` is set and `ui.allowConfigEdit !== false` |
+| `actions` | `[]` | One-click project runbooks: `[{ "id", "label", "run", "cwd"?, "timeoutSec": 300, "confirm": false }]` |
 | `submodules` | `false` | Init and update git submodules |
 | `keepRuns` | `50` | Number of runs and logs kept per project |
+
+### Scheduled jobs (`jobs[]`)
+
+Built-in cron scheduler with run history, secret redaction, cancellation, and live SSE logs (visible in the **Jobs** tab when configured).
+
+```json
+"jobs": [
+  {
+    "id": "db-backup",
+    "name": "DB Backup",
+    "schedule": "0 3 * * *",
+    "run": "./scripts/backup.sh",
+    "project": "my-app",
+    "timeoutSec": 600,
+    "enabled": true,
+    "keepRuns": 30
+  }
+]
+```
+
+Supports standard 5-field cron expressions plus `@hourly`, `@daily`, `@weekly`, `@monthly`, `@every <N>m`, and `@every <N>h`.
+
+### Multi-server fleet (`fleet`)
+
+Aggregate health, host vitals, and project statuses across multiple `deployed` nodes in the **Fleet** tab. Set `apiToken` (or `DEPLOYED_FLEET_TOKEN` env) on remote nodes to grant read-only Bearer `GET` access to `/api/meta`, `/api/projects`, `/api/monitor/summary`, `/api/monitor/data`, and `/api/jobs`.
+
+```json
+"fleet": {
+  "apiToken": "strong-shared-token",
+  "pollSeconds": 30,
+  "nodes": [
+    {
+      "id": "eu-1",
+      "name": "EU Node",
+      "url": "https://deploy-eu.example.com",
+      "token": "node-bearer-token",
+      "tags": ["prod", "eu"]
+    }
+  ]
+}
+```
 
 Check types in `monitor.chain` and `monitor.dependencies`:
 - `systemd`: `{ "id", "label", "type": "systemd", "unit": "app.service" }`
