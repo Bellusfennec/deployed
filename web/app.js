@@ -3925,7 +3925,7 @@ function settingsView(hdr) {
       );
     };
     drawJobsForm();
-    jobsCardEl = h('div', { class: 'settings-box' }, jobsBody);
+    jobsCardEl = h('div', { class: 'settings-pane' }, jobsBody);
 
     const fleetObj = (rawCfg.fleet = rawCfg.fleet && typeof rawCfg.fleet === 'object' ? rawCfg.fleet : { pollSeconds: 30, nodes: [] });
     fleetObj.nodes = Array.isArray(fleetObj.nodes) ? fleetObj.nodes : [];
@@ -4056,7 +4056,7 @@ function settingsView(hdr) {
 
     serverCardEl = serverCard;
     monitorCardEl = monitorCard;
-    projectsWrapEl = h('div', { class: 'settings-box' }, ...projCards, addProjBtn);
+    projectsWrapEl = h('div', { class: 'settings-pane' }, ...projCards, addProjBtn);
     formBody.replaceChildren(serverCard, monitorCard, projectsWrapEl, jobsCardEl, fleetCardEl);
     syncFormTabVisibility();
   }
@@ -4845,44 +4845,181 @@ function openDiskModal() {
 }
 
 function overviewView(hdr) {
+  const kpiEl = h('div', { class: 'overview-kpis' });
   const gridEl = h('div', { class: 'overview-grid' });
   const topBar = h(
     'div',
     { class: 'mon-ctrl' },
     h('strong', { class: 'k-ico' }, icon('layout', 'ico-sm'), t('overviewTitle')),
   );
-  const root = h('main', null, topBar, gridEl);
+  const root = h('main', { class: 'scroll' }, topBar, kpiEl, gridEl);
   let timer = null;
   let destroyed = false;
+
+  const miniUptimeStrip = (buckets) => {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'overview-strip');
+    svg.setAttribute('viewBox', '0 0 100 14');
+    svg.setAttribute('preserveAspectRatio', 'none');
+    if (!Array.isArray(buckets) || !buckets.length) return svg;
+    const w = 100 / buckets.length;
+    buckets.forEach((b, i) => {
+      let cls = 'u-none';
+      if (b.total > 0) {
+        if (b.bad > 0 && b.ok === 0) cls = 'u-bad';
+        else if (b.bad > 0 || b.warn > 0) cls = 'u-warn';
+        else cls = 'u-ok';
+      }
+      const r = document.createElementNS(ns, 'rect');
+      r.setAttribute('class', cls);
+      r.setAttribute('x', (i * w + w * 0.08).toFixed(2));
+      r.setAttribute('y', '1');
+      r.setAttribute('width', String(Math.max(0.4, w * 0.84)));
+      r.setAttribute('height', '12');
+      r.setAttribute('rx', '0.6');
+      svg.append(r);
+    });
+    return svg;
+  };
 
   async function load() {
     if (destroyed) return;
     try {
       const projects = await api('projects');
-      const summaries = await Promise.all(
-        projects.map((p) => api(`monitor/summary?project=${encodeURIComponent(p.id)}`).catch(() => ({ level: 'muted', text: '—' }))),
+      const monDatas = await Promise.all(
+        projects.map((p) =>
+          api(`monitor/data?project=${encodeURIComponent(p.id)}&range=24h`).catch(() => null),
+        ),
       );
       hdr.setConnState('online');
+
+      const host = monDatas.find((m) => m?.host)?.host || {};
+      const okCount = monDatas.filter((m) => m?.diagnosis?.level === 'ok').length;
+      const badCount = monDatas.filter((m) => m?.diagnosis?.level === 'bad').length;
+      const warnCount = monDatas.filter((m) => m?.diagnosis?.level === 'warn').length;
+      const runningCount = projects.filter((p) => p.busy === 'running').length;
+      const clsPct = (pct) => (pct == null ? '' : pct > 90 ? 'bad' : pct > 75 ? 'warn' : '');
+
+      kpiEl.replaceChildren(
+        h(
+          'div',
+          { class: 'vcard' },
+          h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon('box', 'ico-sm'), t('fleetProjects'))),
+          h(
+            'div',
+            { class: `v ${badCount ? 'bad' : warnCount ? 'warn' : 'ok'}` },
+            `${okCount}/${projects.length}`,
+            runningCount ? h('small', null, `${runningCount} active`) : null,
+          ),
+        ),
+        h(
+          'div',
+          { class: 'vcard' },
+          h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon('cpu', 'ico-sm'), 'CPU')),
+          h(
+            'div',
+            { class: `v ${clsPct(host.cpu)}` },
+            host.cpu != null ? `${host.cpu}%` : '—',
+            host.load != null ? h('small', null, `load ${host.load}`) : null,
+          ),
+        ),
+        h(
+          'div',
+          { class: 'vcard' },
+          h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon('memory', 'ico-sm'), 'RAM')),
+          h(
+            'div',
+            { class: `v ${clsPct(host.ram_pct)}` },
+            host.ram_pct != null ? `${host.ram_pct}%` : '—',
+            host.ram_used_gb != null ? h('small', null, `${host.ram_used_gb}/${host.ram_total_gb} GB`) : null,
+          ),
+        ),
+        h(
+          'div',
+          { class: 'vcard clickable', title: t('diskInspectHint'), onclick: openDiskModal },
+          h(
+            'div',
+            { class: 'k' },
+            h('span', { class: 'k-ico' }, icon('hardDrive', 'ico-sm'), 'Disk'),
+            icon('chevronRight', 'ico-sm'),
+          ),
+          h(
+            'div',
+            { class: `v ${clsPct(host.disk_pct)}` },
+            host.disk_pct != null ? `${host.disk_pct}%` : '—',
+            host.disk_used_gb != null ? h('small', null, `${host.disk_used_gb}/${host.disk_total_gb} GB`) : null,
+          ),
+        ),
+      );
+
       gridEl.replaceChildren(
         ...projects.map((p, idx) => {
-          const sum = summaries[idx] || { level: 'muted', text: '—' };
-          const monCls = sum.level === 'ok' ? 'ok' : sum.level === 'warn' ? 'warn' : sum.level === 'bad' ? 'bad' : 'muted';
+          const md = monDatas[idx];
+          const diag = md?.diagnosis || { level: 'muted', title: '' };
+          const monCls = diag.level === 'ok' ? 'ok' : diag.level === 'warn' ? 'warn' : diag.level === 'bad' ? 'bad' : 'muted';
+          const appChain = md?.chains?.app || [];
+          const lastApp = appChain[appChain.length - 1];
+          const latencyMs = lastApp?.ms ?? [...(md?.checks || [])].reverse().find((c) => c.ok && c.ms != null)?.ms ?? null;
+          const uptime24 = lastApp?.uptime ?? null;
+          const buckets = lastApp ? md?.series?.[lastApp.id] : null;
+          const tls = md?.tls;
           const ahead = Boolean(p.remote && p.deployed?.sha && p.remote !== p.deployed.sha);
+          const lastRun = p.lastRun;
+          const lastDurSec =
+            lastRun?.startedAt && lastRun?.finishedAt
+              ? Math.max(0, Math.round((new Date(lastRun.finishedAt) - new Date(lastRun.startedAt)) / 1000))
+              : null;
+
           return h(
             'section',
             { class: `overview-card status-${monCls}` },
             h(
               'div',
               { class: 'overview-head' },
-              h('span', { class: 'k-ico' }, h('i', { class: `dot ${monCls}` }), h('strong', null, p.name || p.id)),
-              h('span', { class: 'badge-mini mono' }, sum.ms != null ? `${sum.ms}ms` : monCls),
+              h(
+                'span',
+                { class: 'k-ico' },
+                h('i', { class: `dot ${monCls}${monCls === 'bad' ? ' pulse' : ''}` }),
+                h('a', { class: 'overview-name', href: `#/p/${p.id}` }, p.name || p.id),
+              ),
+              h(
+                'div',
+                { class: 'overview-badges' },
+                h('span', { class: 'badge-mini mono' }, icon('gitBranch', 'ico-sm'), p.branch || 'main'),
+                latencyMs != null ? h('span', { class: `badge-mini mono ${monCls}` }, `${latencyMs}ms`) : null,
+                tls?.days != null
+                  ? h(
+                      'span',
+                      { class: `badge-mini mono ${tls.state === 'bad' ? 'bad' : tls.state === 'warn' ? 'warn' : 'ok'}`, title: tls.cn || '' },
+                      icon(tls.state === 'ok' ? 'shieldCheck' : 'shieldAlert', 'ico-sm'),
+                      `${tls.days}d`,
+                    )
+                  : null,
+              ),
             ),
+            buckets ? miniUptimeStrip(buckets) : null,
+            md
+              ? h(
+                  'div',
+                  { class: 'overview-diag' },
+                  h('span', { class: `overview-diag-title ${monCls === 'bad' ? 'bad' : monCls === 'warn' ? 'warn' : 'muted'}`, title: diag.detail || diag.title || '' }, diag.title || '—'),
+                  uptime24 != null ? h('span', { class: `mono small ${uptime24 < 95 ? 'bad' : uptime24 < 99.5 ? 'warn' : 'ok'}` }, `24h: ${uptime24}%`) : null,
+                )
+              : null,
             h(
               'div',
-              { class: 'overview-meta mono small muted' },
-              h('span', { class: 'k-ico' }, icon('gitCommit', 'ico-sm'), p.deployed?.sha ? p.deployed.sha.slice(0, 7) : '—'),
+              { class: 'overview-deploy small muted' },
+              lastRun
+                ? h('span', { class: `pill ${lastRun.status}` }, lastRun.status)
+                : null,
+              h('span', { class: 'k-ico mono' }, icon('gitCommit', 'ico-sm'), p.deployed?.sha ? p.deployed.sha.slice(0, 7) : '—'),
+              lastRun?.finishedAt || lastRun?.startedAt
+                ? h('span', { class: 'mono', title: fmtDateTime(lastRun.finishedAt || lastRun.startedAt) }, fmtRelative(lastRun.finishedAt || lastRun.startedAt))
+                : null,
+              lastDurSec != null ? h('span', { class: 'mono' }, `· ${fmtSec(lastDurSec)}`) : null,
               p.autoDeployPaused ? h('span', { class: 'badge-mini badge-ref' }, icon('pause', 'ico-sm'), t('pausedBadge')) : null,
-              ahead ? h('span', { class: 'badge-mini badge-action' }, t('overviewAhead')) : h('span', null, t('overviewUpToDate')),
+              ahead ? h('span', { class: 'badge-mini badge-action' }, t('overviewAhead')) : null,
             ),
             p.deployed?.subject
               ? h(
@@ -4895,26 +5032,48 @@ function overviewView(hdr) {
             h(
               'div',
               { class: 'overview-foot' },
-              h('a', { class: 'btn ghost', href: `#/p/${p.id}` }, t('overviewOpen'), icon('chevronRight', 'ico-sm')),
               h(
-                'button',
-                {
-                  type: 'button',
-                  class: 'btn primary',
-                  disabled: p.busy !== 'idle',
-                  onclick: async () => {
-                    try {
-                      await api(`projects/${encodeURIComponent(p.id)}/deploy`, { method: 'POST', body: {} });
-                      showToast(t('deployStarted'), 'ok');
-                      load();
-                    } catch (err) {
-                      showToast(err.message, 'bad');
-                    }
-                  },
-                },
-                icon('play', 'ico-sm'),
-                t('deployNow'),
+                'div',
+                { class: 'overview-links' },
+                h('a', { class: 'btn ghost', href: `#/p/${p.id}` }, icon('rocket', 'ico-sm'), t('tabDeploy')),
+                meta?.monitorEnabled !== false
+                  ? h('a', { class: 'btn ghost', href: `#/p/${p.id}/monitor` }, icon('activity', 'ico-sm'), t('tabMonitor'))
+                  : null,
+                h('a', { class: 'btn ghost', href: `#/p/${p.id}/units` }, icon('terminal', 'ico-sm'), t('tabUnits')),
               ),
+              p.busy === 'running'
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn danger',
+                      onclick: async () => {
+                        await api(`projects/${encodeURIComponent(p.id)}/cancel`, { method: 'POST' }).catch(() => {});
+                        load();
+                      },
+                    },
+                    icon('square', 'ico-sm'),
+                    t('cancel'),
+                  )
+                : h(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn primary',
+                      disabled: p.busy !== 'idle',
+                      onclick: async () => {
+                        try {
+                          await api(`projects/${encodeURIComponent(p.id)}/deploy`, { method: 'POST', body: {} });
+                          showToast(t('deployStarted'), 'ok');
+                          load();
+                        } catch (err) {
+                          showToast(err.message, 'bad');
+                        }
+                      },
+                    },
+                    icon('play', 'ico-sm'),
+                    t('deployNow'),
+                  ),
             ),
           );
         }),
