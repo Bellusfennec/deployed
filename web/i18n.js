@@ -498,6 +498,34 @@ const DICT = {
     jobEnabled: 'Enabled',
     jobCwd: 'Working dir (optional)',
     jobProject: 'Project env (optional)',
+    // UX polish (#1–#7)
+    cronPresets: 'Presets…',
+    cronEvery15m: 'Every 15 min',
+    cronHourly: 'Every hour',
+    cronDaily3: 'Daily at 03:00',
+    cronWeekly: 'Weekly (Mon 03:00)',
+    cronNextPreview: (rel, dt) => `Next run: ${rel} (${dt})`,
+    cronInvalid: (err) => `Invalid schedule: ${err}`,
+    generateToken: 'Generate token',
+    tokenGenerated: 'Token generated',
+    copyNodeSnippet: 'Copy node JSON',
+    nodeSnippetCopied: 'Node snippet copied',
+    testConnection: 'Test',
+    testing: 'Testing…',
+    connOk: (ms, n) => `OK · ${ms}ms${n != null ? ` · ${n} proj` : ''}`,
+    connFail: (err) => `Failed: ${err}`,
+    copyErrorAi: 'Copy error',
+    errorCopied: 'Error context copied',
+    tabOverview: 'Overview',
+    overviewTitle: 'All projects',
+    overviewAhead: (n) => `+${n} new`,
+    overviewUpToDate: 'Up to date',
+    overviewOpen: 'Open',
+    diskBreakdownTitle: 'Disk usage breakdown',
+    diskInspectHint: 'Click to inspect what uses disk space',
+    diskEmpty: 'Disk breakdown is available on Linux hosts.',
+    statusOpenLink: 'Open /status',
+    statusThemeToggle: 'Toggle theme',
   },
   ru: {
     title: 'Деплои',
@@ -1003,13 +1031,46 @@ const DICT = {
     jobEnabled: 'Включена',
     jobCwd: 'Рабочая папка (опц.)',
     jobProject: 'Env проекта (опц.)',
+    // UX polish (#1–#7)
+    cronPresets: 'Пресеты…',
+    cronEvery15m: 'Каждые 15 мин',
+    cronHourly: 'Каждый час',
+    cronDaily3: 'Ежедневно в 03:00',
+    cronWeekly: 'Раз в неделю (пн 03:00)',
+    cronNextPreview: (rel, dt) => `Следующий запуск: ${rel} (${dt})`,
+    cronInvalid: (err) => `Ошибка расписания: ${err}`,
+    generateToken: 'Сгенерировать',
+    tokenGenerated: 'Токен сгенерирован',
+    copyNodeSnippet: 'Копировать JSON ноды',
+    nodeSnippetCopied: 'Конфиг ноды скопирован',
+    testConnection: 'Проверить',
+    testing: 'Проверка…',
+    connOk: (ms, n) => `OK · ${ms}ms${n != null ? ` · ${n} пр.` : ''}`,
+    connFail: (err) => `Ошибка: ${err}`,
+    copyErrorAi: 'Скопировать ошибку',
+    errorCopied: 'Контекст ошибки скопирован',
+    tabOverview: 'Обзор',
+    overviewTitle: 'Все проекты',
+    overviewAhead: (n) => `+${n} нов.`,
+    overviewUpToDate: 'Актуально',
+    overviewOpen: 'Открыть',
+    diskBreakdownTitle: 'Кто занимает диск',
+    diskInspectHint: 'Нажмите, чтобы посмотреть детализацию по папкам',
+    diskEmpty: 'Детализация диска доступна на Linux-серверах.',
+    statusOpenLink: 'Открыть /status',
+    statusThemeToggle: 'Переключить тему',
   },
 };
 
 let lang = 'en';
 try {
   const saved = localStorage.getItem('deployed.lang');
-  lang = saved && DICT[saved] ? saved : 'en';
+  if (saved && DICT[saved]) {
+    lang = saved;
+  } else {
+    const nav = typeof navigator !== 'undefined' ? String(navigator.language || '').toLowerCase() : '';
+    lang = nav.startsWith('ru') ? 'ru' : 'en';
+  }
 } catch {
   lang = 'en';
 }
@@ -1072,6 +1133,19 @@ export function fmtSec(s) {
   if (s < 3600) return Math.round(s / 60) + 'm';
   if (s < 86400) return Math.floor(s / 3600) + 'h ' + Math.round((s % 3600) / 60) + 'm';
   return Math.floor(s / 86400) + 'd ' + Math.floor((s % 86400) / 3600) + 'h';
+}
+
+export function fmtRelative(input, now = Date.now()) {
+  let d;
+  if (typeof input === 'number' && Number.isFinite(input)) {
+    d = new Date(input >= 1e12 ? input : input * 1000);
+  } else if (typeof input === 'string' && input.trim()) {
+    d = new Date(input);
+  } else {
+    return '—';
+  }
+  if (Number.isNaN(d.getTime())) return '—';
+  return relativeTime(d.toISOString(), now) || '—';
 }
 
 export function fmtDateTime(input) {

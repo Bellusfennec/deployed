@@ -1,4 +1,15 @@
-import { fmtDateTime, fmtSec, t } from './i18n.js';
+import { fmtDateTime, fmtRelative, fmtSec, getLang, setLang, t } from './i18n.js';
+
+try {
+  const savedTheme = localStorage.getItem('deployed.theme');
+  if (savedTheme === 'light' || savedTheme === 'dark') {
+    document.documentElement.dataset.theme = savedTheme;
+  }
+} catch {
+  /* ignore */
+}
+
+let lastData = null;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const svgEl = (tag, attrs = {}, children = []) => {
@@ -73,7 +84,35 @@ function levelLabel(level) {
 }
 
 function render(data) {
+  lastData = data;
   document.title = `${data.title || 'Status'} · Status`;
+  const isLight = document.documentElement.dataset.theme === 'light';
+  const themeBtn = h('button', {
+    type: 'button',
+    class: 'btn ghost status-ctrl-btn',
+    title: t('statusThemeToggle'),
+    text: isLight ? '🌙' : '☀️',
+  });
+  themeBtn.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem('deployed.theme', next);
+    } catch {
+      /* ignore */
+    }
+    if (lastData) render(lastData);
+  });
+  const langBtn = h('button', {
+    type: 'button',
+    class: 'btn ghost status-ctrl-btn mono',
+    text: getLang() === 'ru' ? 'EN' : 'RU',
+  });
+  langBtn.addEventListener('click', () => {
+    setLang(getLang() === 'ru' ? 'en' : 'ru');
+    if (lastData) render(lastData);
+  });
+
   const hero = h(
     'header',
     { class: `status-hero status-${data.overall || 'muted'}` },
@@ -82,8 +121,15 @@ function render(data) {
       { class: 'status-hero-top' },
       h('h1', { class: 'status-title', text: data.title || 'Status' }),
       h(
-        'span',
-        { class: 'status-updated mono', text: `${t('statusUpdated')} ${fmtDateTime(data.updatedAt)}` },
+        'div',
+        { class: 'status-hero-ctrls' },
+        h('span', {
+          class: 'status-updated mono',
+          title: fmtDateTime(data.updatedAt),
+          text: `${t('statusUpdated')} ${fmtRelative(data.updatedAt)}`,
+        }),
+        langBtn,
+        themeBtn,
       ),
     ),
     data.description ? h('p', { class: 'status-desc', text: data.description }) : null,
@@ -113,7 +159,7 @@ function render(data) {
             h(
               'div',
               { class: `status-inc-row${inc.ongoing ? ' ongoing' : ''}` },
-              h('span', { class: 'mono', text: fmtDateTime(inc.start) }),
+              h('span', { class: 'mono', title: fmtDateTime(inc.start), text: `${fmtDateTime(inc.start)} (${fmtRelative(inc.start)})` }),
               h('span', { text: inc.isDeploy ? t('statusDeploy') : t('statusDisruption') }),
               h('span', { class: 'mono dim', text: inc.ongoing ? t('statusOngoing') : fmtSec(inc.duration || 0) }),
             ),

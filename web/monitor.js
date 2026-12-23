@@ -277,6 +277,7 @@ export function renderMonitor(
     vitalMode = 'bars',
     showDeploys = true,
     publicStatusEnabled = false,
+    onDiskClick = null,
     animateReveal = false,
     stale = false,
     incScope = 'range',
@@ -384,7 +385,11 @@ export function renderMonitor(
   barFill.style.width = `${Math.min(100, host.disk_pct || 0)}%`;
   const diskCard = h(
     'div',
-    { class: 'vcard' },
+    {
+      class: `vcard${onDiskClick ? ' clickable' : ''}`,
+      title: onDiskClick ? t('diskInspectHint') : '',
+      onclick: onDiskClick || undefined,
+    },
     h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon('hardDrive', 'ico-sm'), 'Disk'), h('span', null, host.disk_used_gb != null ? `${host.disk_used_gb}/${host.disk_total_gb} GB` : '')),
     h('div', { class: `v ${diskCls}` }, host.disk_pct != null ? `${host.disk_pct}%` : '–', host.platform && host.platform !== 'linux' ? h('small', null, host.platform) : null),
     h('div', { class: 'pbar' }, barFill),

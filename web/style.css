@@ -2462,3 +2462,142 @@ mark.log-hl {
   color: var(--dim);
   margin-right: 4px;
 }
+
+/* ---- UX polish (#1–#7): Overview, Disk, Cron preview, Fleet test, Status controls, Mobile PWA ---- */
+.vcard.clickable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.vcard.clickable:hover {
+  border-color: color-mix(in srgb, var(--acc) 55%, var(--line));
+}
+.cron-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.cron-row input {
+  flex: 1;
+  min-width: 0;
+}
+.cron-row select {
+  width: auto;
+  min-width: 140px;
+}
+.cron-preview {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+}
+.cron-preview.ok,
+.test-res.ok {
+  color: var(--ok);
+}
+.cron-preview.bad,
+.test-res.bad {
+  color: var(--bad);
+}
+.disk-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+.disk-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.disk-row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.disk-fill {
+  display: block;
+  height: 100%;
+  background: var(--acc);
+  border-radius: inherit;
+}
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+}
+.overview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+}
+.overview-card.status-bad {
+  border-color: color-mix(in srgb, var(--bad) 50%, var(--line));
+}
+.overview-card.status-warn {
+  border-color: color-mix(in srgb, var(--warn) 50%, var(--line));
+}
+.overview-head,
+.overview-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.overview-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.status-hero-ctrls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.status-ctrl-btn {
+  padding: 3px 8px;
+  min-height: 26px;
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  body {
+    padding-bottom: 64px;
+  }
+  header .tabs {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 800;
+    display: flex;
+    justify-content: space-around;
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+    background: var(--bg-1, var(--bg));
+    border-top: 1px solid var(--line);
+    box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.28);
+  }
+  header .tabs a {
+    flex: 1;
+    justify-content: center;
+    min-height: 40px;
+    font-size: 12px;
+    padding: 6px 4px;
+  }
+  .btn {
+    min-height: 36px;
+  }
+  .cron-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .cron-row select {
+    width: 100%;
+  }
+}

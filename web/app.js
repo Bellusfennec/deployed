@@ -1,5 +1,5 @@
 import { renderCharts, whoLineEl } from './charts.js';
-import { fmtDateTime, fmtNowTime, fmtSec, getLang, getTimezone, setLang, setTimezone, t } from './i18n.js';
+import { fmtDateTime, fmtNowTime, fmtRelative, fmtSec, getLang, getTimezone, setLang, setTimezone, t } from './i18n.js';
 import { icon } from './icons.js';
 import { analyzeRunLog, computeRunProgress } from './log-analysis.js';
 import { createWowStage, renderMonitor } from './monitor.js';
@@ -188,6 +188,9 @@ function openCommandPalette() {
       },
     })),
     { cat: t('goToTab'), label: t('tabDeploy'), ico: 'rocket', run: () => { location.hash = `#/p/${pid}`; } },
+    ...(projects.length > 1
+      ? [{ cat: t('goToTab'), label: t('tabOverview'), ico: 'layout', run: () => { location.hash = '#/overview'; } }]
+      : []),
     ...(meta?.monitorEnabled !== false
       ? [{ cat: t('goToTab'), label: t('tabMonitor'), ico: 'activity', run: () => { location.hash = `#/p/${pid}/monitor`; } }]
       : []),
@@ -508,6 +511,9 @@ function buildHeader({ projectId, activeTab, signedIn }) {
   const tabs = h(
     'span',
     { class: 'tabs' },
+    (meta?.projects?.length ?? 0) > 1
+      ? h('a', { href: '#/overview', class: activeTab === 'overview' ? 'active' : '' }, icon('layout', 'ico-sm'), t('tabOverview'))
+      : null,
     h('a', { href: `#/p/${projectId}`, class: activeTab === 'deploy' ? 'active' : '' }, icon('rocket', 'ico-sm'), t('tabDeploy')),
     meta?.monitorEnabled !== false ? monTab : null,
     h('a', { href: `#/p/${projectId}/units`, class: activeTab === 'units' ? 'active' : '' }, icon('terminal', 'ico-sm'), t('tabUnits')),
@@ -1154,6 +1160,32 @@ function deployView(projectId, routeRunId, hdr) {
           ? () => toggleDrawer('diff', async () => drawerBody.replaceChildren(commitDiffCard(run.diff, { repo: latest?.repo })), { title: run.sha?.slice(0, 7) || t('commit') })
           : null,
         onJumpToError: () => logView.jumpToError(),
+        onCopyError: () => {
+          const failedStep = (run.steps ?? []).find((s) => s.status === 'failed');
+          const lines = String(shownLogText || '').split(/\r?\n/u);
+          let errIdx = -1;
+          for (let i = lines.length - 1; i >= 0; i -= 1) {
+            if (/error|failed|exception|fatal|eacces|enoent|econnrefused|exited with code/iu.test(lines[i])) {
+              errIdx = i;
+              break;
+            }
+          }
+          const start = errIdx >= 0 ? Math.max(0, errIdx - 12) : Math.max(0, lines.length - 25);
+          const end = errIdx >= 0 ? Math.min(lines.length, errIdx + 12) : lines.length;
+          const snippet = lines.slice(start, end).join('\n').trim();
+          const block = [
+            `Project: ${projectId}`,
+            `Run: ${run.id} (${run.kind} · ${run.status})`,
+            run.sha ? `Commit: ${run.sha.slice(0, 7)} ${run.subject || ''}`.trim() : null,
+            failedStep ? `Failed step: ${failedStep.name}${failedStep.exitCode != null ? ` (exit ${failedStep.exitCode})` : ''}` : null,
+            run.note ? `Note: ${run.note}` : null,
+            '',
+            '```',
+            snippet || '(empty log)',
+            '```',
+          ].filter((x) => x !== null).join('\n');
+          navigator.clipboard?.writeText(block).then(() => showToast(t('errorCopied'), 'ok')).catch(() => {});
+        },
       }) || '',
     );
   }
@@ -1812,6 +1844,7 @@ function monitorView(projectId, hdr) {
         vitalMode,
         showDeploys,
         publicStatusEnabled: Boolean(meta?.publicStatusEnabled),
+        onDiskClick: openDiskModal,
         animateReveal,
         stale,
         incScope,
@@ -3356,6 +3389,32 @@ function settingsView(hdr) {
           },
         }),
       ),
+      h(
+        'div',
+        { class: 'form-row span-2' },
+        h(
+          'div',
+          { class: 'k-ico' },
+          h('a', { class: 'btn ghost', href: 'status', target: '_blank', rel: 'noopener noreferrer' }, icon('externalLink', 'ico-sm'), t('statusOpenLink')),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn ghost',
+              onclick: () => {
+                const pid = rawCfg.projects?.[0]?.id;
+                const base = `${location.origin}${location.pathname.replace(/\/+$/u, '')}`;
+                const md = pid
+                  ? `![${pid} status](${base}/api/badge/${encodeURIComponent(pid)}.svg)`
+                  : `![status](${base}/api/badge.svg)`;
+                navigator.clipboard?.writeText(md).then(() => showToast(t('badgeCopied'), 'ok')).catch(() => {});
+              },
+            },
+            icon('copy', 'ico-sm'),
+            t('copyBadge'),
+          ),
+        ),
+      ),
     );
 
     const monitorCard = h(
@@ -3669,17 +3728,33 @@ function settingsView(hdr) {
           const drawActions = () => {
             const list = (p.actions = Array.isArray(p.actions) ? p.actions : []);
             actionsBox.replaceChildren(
-              ...list.map((a, aIdx) =>
-                h(
+              ...list.map((a, aIdx) => {
+                const idIn = h('input', { type: 'text', value: a.id || '', placeholder: t('actionId'), oninput: (e) => { a.id = e.target.value.trim(); } });
+                const labelIn = h('input', {
+                  type: 'text',
+                  value: a.label || '',
+                  placeholder: t('actionLabel'),
+                  oninput: (e) => {
+                    a.label = e.target.value;
+                    if (!a.id || /^act-\d+$/u.test(a.id)) {
+                      const slug = e.target.value.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 32);
+                      if (slug) {
+                        a.id = slug;
+                        idIn.value = slug;
+                      }
+                    }
+                  },
+                });
+                return h(
                   'div',
                   { class: 'kv-row' },
-                  h('input', { type: 'text', value: a.id || '', placeholder: t('actionId'), oninput: (e) => { a.id = e.target.value.trim(); } }),
-                  h('input', { type: 'text', value: a.label || '', placeholder: t('actionLabel'), oninput: (e) => { a.label = e.target.value; } }),
+                  idIn,
+                  labelIn,
                   h('input', { type: 'text', value: a.run || '', placeholder: t('actionCmd'), oninput: (e) => { a.run = e.target.value; } }),
                   h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: a.confirm === true, onchange: (e) => { a.confirm = e.target.checked; } }), t('actionConfirm')),
                   h('button', { type: 'button', class: 'btn ghost icon-only', onclick: () => { list.splice(aIdx, 1); drawActions(); } }, icon('trash', 'ico-sm')),
-                ),
-              ),
+                );
+              }),
               h('button', {
                 type: 'button',
                 class: 'btn ghost',
@@ -3737,8 +3812,60 @@ function settingsView(hdr) {
     const jobsBody = h('div', { class: 'form-sub-body' });
     const drawJobsForm = () => {
       jobsBody.replaceChildren(
-        ...jobsList.map((j, jIdx) =>
-          h(
+        ...jobsList.map((j, jIdx) => {
+          const idIn = h('input', { type: 'text', value: j.id || '', oninput: (e) => { j.id = e.target.value.trim(); } });
+          const previewEl = h('small', { class: 'cron-preview muted mono' });
+          let prevTimer = null;
+          const runPreview = () => {
+            clearTimeout(prevTimer);
+            const sched = (j.schedule || '').trim();
+            if (!sched) {
+              previewEl.textContent = '';
+              return;
+            }
+            prevTimer = setTimeout(async () => {
+              try {
+                const res = await api('cron/preview', { method: 'POST', body: { schedule: sched } });
+                if (res.ok && res.nextRunAt) {
+                  previewEl.className = 'cron-preview ok mono';
+                  previewEl.textContent = t('cronNextPreview', fmtRelative(res.nextRunAt), fmtDateTime(res.nextRunAt));
+                } else {
+                  previewEl.className = 'cron-preview bad';
+                  previewEl.textContent = t('cronInvalid', res.error || '?');
+                }
+              } catch {
+                previewEl.textContent = '';
+              }
+            }, 220);
+          };
+          const schedIn = h('input', {
+            type: 'text',
+            value: j.schedule || '0 3 * * *',
+            placeholder: '0 3 * * * / @hourly',
+            oninput: (e) => {
+              j.schedule = e.target.value;
+              runPreview();
+            },
+          });
+          const presetSel = h(
+            'select',
+            {
+              onchange: (e) => {
+                if (!e.target.value) return;
+                j.schedule = e.target.value;
+                schedIn.value = e.target.value;
+                e.target.value = '';
+                runPreview();
+              },
+            },
+            h('option', { value: '' }, t('cronPresets')),
+            h('option', { value: '*/15 * * * *' }, t('cronEvery15m')),
+            h('option', { value: '@hourly' }, t('cronHourly')),
+            h('option', { value: '0 3 * * *' }, t('cronDaily3')),
+            h('option', { value: '0 3 * * 1' }, t('cronWeekly')),
+          );
+          runPreview();
+          return h(
             'div',
             { class: 'form-card' },
             h(
@@ -3750,16 +3877,29 @@ function settingsView(hdr) {
             h(
               'div',
               { class: 'form-grid' },
-              h('div', { class: 'form-row' }, h('label', null, 'id'), h('input', { type: 'text', value: j.id || '', oninput: (e) => { j.id = e.target.value.trim(); } })),
-              h('div', { class: 'form-row' }, h('label', null, t('actionLabel')), h('input', { type: 'text', value: j.name || '', oninput: (e) => { j.name = e.target.value; } })),
-              h('div', { class: 'form-row' }, h('label', null, t('jobSchedule')), h('input', { type: 'text', value: j.schedule || '0 3 * * *', placeholder: '0 3 * * * / @hourly', oninput: (e) => { j.schedule = e.target.value; } })),
+              h('div', { class: 'form-row' }, h('label', null, 'id'), idIn),
+              h('div', { class: 'form-row' }, h('label', null, t('actionLabel')), h('input', {
+                type: 'text',
+                value: j.name || '',
+                oninput: (e) => {
+                  j.name = e.target.value;
+                  if (!j.id || /^job-\d+$/u.test(j.id)) {
+                    const slug = e.target.value.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 32);
+                    if (slug) {
+                      j.id = slug;
+                      idIn.value = slug;
+                    }
+                  }
+                },
+              })),
+              h('div', { class: 'form-row span-2' }, h('label', null, t('jobSchedule')), h('div', { class: 'cron-row' }, schedIn, presetSel), previewEl),
               h('div', { class: 'form-row span-2' }, h('label', null, t('actionCmd')), h('input', { type: 'text', value: j.run || '', placeholder: './scripts/backup.sh', oninput: (e) => { j.run = e.target.value; } })),
               h('div', { class: 'form-row' }, h('label', null, t('jobCwd')), h('input', { type: 'text', value: j.cwd || '', oninput: (e) => { if (e.target.value.trim()) j.cwd = e.target.value.trim(); else delete j.cwd; } })),
               h('div', { class: 'form-row' }, h('label', null, t('jobProject')), h('input', { type: 'text', value: j.project || '', placeholder: rawCfg.projects?.[0]?.id || '', oninput: (e) => { if (e.target.value.trim()) j.project = e.target.value.trim(); else delete j.project; } })),
               h('div', { class: 'form-row' }, h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: j.enabled !== false, onchange: (e) => { j.enabled = e.target.checked; } }), t('jobEnabled'))),
             ),
-          ),
-        ),
+          );
+        }),
         h(
           'button',
           {
@@ -3783,15 +3923,45 @@ function settingsView(hdr) {
     const fleetNodesBody = h('div', { class: 'form-sub-body' });
     const drawFleetNodes = () => {
       fleetNodesBody.replaceChildren(
-        ...fleetObj.nodes.map((n, nIdx) =>
-          h(
+        ...fleetObj.nodes.map((n, nIdx) => {
+          const testResEl = h('span', { class: 'test-res muted small mono' });
+          const testBtn = h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn ghost',
+              onclick: async () => {
+                testBtn.disabled = true;
+                testResEl.className = 'test-res muted small mono';
+                testResEl.textContent = t('testing');
+                try {
+                  const res = await api('fleet/test', { method: 'POST', body: { url: n.url, token: n.token || '' } });
+                  if (res.ok) {
+                    testResEl.className = 'test-res ok small mono';
+                    testResEl.textContent = t('connOk', res.ms, res.projectsCount);
+                  } else {
+                    testResEl.className = 'test-res bad small mono';
+                    testResEl.textContent = t('connFail', res.error || '?');
+                  }
+                } catch (err) {
+                  testResEl.className = 'test-res bad small mono';
+                  testResEl.textContent = t('connFail', err.message);
+                } finally {
+                  testBtn.disabled = false;
+                }
+              },
+            },
+            icon('radio', 'ico-sm'),
+            t('testConnection'),
+          );
+          return h(
             'div',
             { class: 'form-card' },
             h(
               'h3',
               null,
               h('span', { class: 'k-ico' }, icon('server', 'ico-sm'), n.name || n.id || `node-${nIdx + 1}`),
-              h('button', { type: 'button', class: 'btn ghost danger-hover', onclick: () => { fleetObj.nodes.splice(nIdx, 1); drawFleetNodes(); } }, icon('trash', 'ico-sm'), t('remove')),
+              h('div', { class: 'k-ico' }, testResEl, testBtn, h('button', { type: 'button', class: 'btn ghost danger-hover', onclick: () => { fleetObj.nodes.splice(nIdx, 1); drawFleetNodes(); } }, icon('trash', 'ico-sm'), t('remove'))),
             ),
             h(
               'div',
@@ -3802,8 +3972,8 @@ function settingsView(hdr) {
               h('div', { class: 'form-row' }, h('label', null, t('nodeToken')), h('input', { type: 'password', value: n.token || '', oninput: (e) => { if (e.target.value.trim()) n.token = e.target.value.trim(); else delete n.token; } })),
               h('div', { class: 'form-row' }, h('label', null, t('nodeTags')), h('input', { type: 'text', value: Array.isArray(n.tags) ? n.tags.join(', ') : '', placeholder: 'prod, eu', oninput: (e) => { n.tags = e.target.value.split(',').map((s) => s.trim()).filter(Boolean); } })),
             ),
-          ),
-        ),
+          );
+        }),
         h(
           'button',
           {
@@ -3820,14 +3990,56 @@ function settingsView(hdr) {
       );
     };
     drawFleetNodes();
+    const fleetTokenIn = h('input', { type: 'password', value: fleetObj.apiToken || '', oninput: (e) => { if (e.target.value.trim()) fleetObj.apiToken = e.target.value.trim(); else delete fleetObj.apiToken; } });
+    const genTokenBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn ghost',
+        onclick: () => {
+          const bytes = new Uint8Array(24);
+          crypto.getRandomValues(bytes);
+          const tok = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+          fleetObj.apiToken = tok;
+          fleetTokenIn.value = tok;
+          fleetTokenIn.type = 'text';
+          showToast(t('tokenGenerated'), 'ok');
+        },
+      },
+      icon('key', 'ico-sm'),
+      t('generateToken'),
+    );
+    const copySnippetBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn ghost',
+        onclick: () => {
+          const snippet = JSON.stringify(
+            {
+              id: (rawCfg.ui?.title || 'node-1').toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '') || 'node-1',
+              name: rawCfg.ui?.title || 'Server',
+              url: `${location.origin}${location.pathname.replace(/\/+$/u, '')}`,
+              token: fleetObj.apiToken || '<apiToken>',
+              tags: ['prod'],
+            },
+            null,
+            2,
+          );
+          navigator.clipboard?.writeText(snippet).then(() => showToast(t('nodeSnippetCopied'), 'ok')).catch(() => {});
+        },
+      },
+      icon('copy', 'ico-sm'),
+      t('copyNodeSnippet'),
+    );
     fleetCardEl = h(
       'section',
       { class: 'form-card' },
-      h('h3', null, h('span', { class: 'k-ico' }, icon('globe', 'ico-sm'), t('settingsTabFleet'))),
+      h('h3', null, h('span', { class: 'k-ico' }, icon('globe', 'ico-sm'), t('settingsTabFleet')), copySnippetBtn),
       h(
         'div',
         { class: 'form-grid' },
-        h('div', { class: 'form-row' }, h('label', null, t('fleetApiToken')), h('input', { type: 'password', value: fleetObj.apiToken || '', oninput: (e) => { if (e.target.value.trim()) fleetObj.apiToken = e.target.value.trim(); else delete fleetObj.apiToken; } })),
+        h('div', { class: 'form-row span-2' }, h('label', null, t('fleetApiToken')), h('div', { class: 'cron-row' }, fleetTokenIn, genTokenBtn)),
         h('div', { class: 'form-row' }, h('label', null, t('fleetPollSec')), h('input', { type: 'number', min: '10', value: String(fleetObj.pollSeconds ?? 30), oninput: (e) => { fleetObj.pollSeconds = Math.max(10, Number(e.target.value) || 30); } })),
       ),
       fleetNodesBody,
@@ -4297,12 +4509,41 @@ function jobsView(hdr) {
       detailTitle.replaceChildren(
         h('strong', null, d.name),
         h('span', { class: 'badge-mini mono' }, d.schedule),
-        d.nextRunAt ? h('span', { class: 'muted small' }, `${t('jobNextRun')}: ${fmtDateTime(d.nextRunAt)}`) : null,
+        d.nextRunAt ? h('span', { class: 'muted small', title: fmtDateTime(d.nextRunAt) }, `${t('jobNextRun')}: ${fmtRelative(d.nextRunAt)}`) : null,
       );
       if (!d.runs?.length) {
         runsEl.replaceChildren(h('span', { class: 'muted small' }, t('jobNoRuns')));
         logView.setText('');
         return;
+      }
+      const targetRun = d.runs.find((r) => r.id === selectedRunId) || d.runs[0];
+      if (targetRun?.status === 'failed') {
+        detailTitle.append(
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn ghost',
+              onclick: async () => {
+                const logRes = await api(`jobs/${encodeURIComponent(jobId)}/runs/${encodeURIComponent(targetRun.id)}/log`).catch(() => ({ text: '' }));
+                const tail = String(logRes.text || '').split(/\r?\n/u).slice(-25).join('\n').trim();
+                const block = [
+                  `Job: ${d.name} (${d.id})`,
+                  `Schedule: ${d.schedule}`,
+                  `Run: ${targetRun.id} (${targetRun.status}${targetRun.exitCode != null ? `, exit ${targetRun.exitCode}` : ''})`,
+                  targetRun.note ? `Note: ${targetRun.note}` : null,
+                  '',
+                  '```',
+                  tail || '(empty log)',
+                  '```',
+                ].filter((x) => x !== null).join('\n');
+                navigator.clipboard?.writeText(block).then(() => showToast(t('errorCopied'), 'ok')).catch(() => {});
+              },
+            },
+            icon('copy', 'ico-sm'),
+            t('copyErrorAi'),
+          ),
+        );
       }
       runsEl.replaceChildren(
         ...d.runs.slice(0, 12).map((r) => {
@@ -4323,7 +4564,6 @@ function jobsView(hdr) {
           return btn;
         }),
       );
-      const targetRun = d.runs.find((r) => r.id === selectedRunId) || d.runs[0];
       attachJobRun(jobId, targetRun.id);
     } catch (err) {
       showToast(err.message, 'bad');
@@ -4389,7 +4629,7 @@ function jobsView(hdr) {
           h(
             'div',
             { class: 'job-card-foot' },
-            h('span', { class: 'muted small' }, j.enabled ? `${t('jobNextRun')}: ${j.nextRunAt ? fmtDateTime(j.nextRunAt) : '—'}` : t('jobDisabled')),
+            h('span', { class: 'muted small', title: j.nextRunAt ? fmtDateTime(j.nextRunAt) : '' }, j.enabled ? `${t('jobNextRun')}: ${j.nextRunAt ? fmtRelative(j.nextRunAt) : '—'}` : t('jobDisabled')),
             btn,
           ),
         );
@@ -4533,6 +4773,151 @@ function fleetView(hdr) {
   };
 }
 
+function openDiskModal() {
+  const existing = document.querySelector('.modal-backdrop.disk-modal');
+  if (existing) existing.remove();
+  const backdrop = h('div', { class: 'modal-backdrop disk-modal' });
+  const onEsc = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  const close = () => {
+    document.removeEventListener('keydown', onEsc);
+    backdrop.remove();
+  };
+  document.addEventListener('keydown', onEsc);
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) close();
+  });
+  const listEl = h('div', { class: 'disk-list' }, h('p', { class: 'muted small' }, '…'));
+  const modal = h(
+    'div',
+    { class: 'modal-card' },
+    h(
+      'div',
+      { class: 'modal-head' },
+      h('span', { class: 'k-ico' }, icon('hardDrive', 'ico-sm'), t('diskBreakdownTitle')),
+      h('button', { type: 'button', class: 'btn ghost icon-only', onclick: close }, icon('x', 'ico-sm')),
+    ),
+    listEl,
+  );
+  backdrop.append(modal);
+  document.body.append(backdrop);
+
+  api('monitor/disk')
+    .then((res) => {
+      const items = res?.items || [];
+      if (!items.length) {
+        listEl.replaceChildren(h('p', { class: 'muted small' }, t('diskEmpty')));
+        return;
+      }
+      const maxBytes = Math.max(1, ...items.map((x) => x.bytes || 0));
+      listEl.replaceChildren(
+        ...items.map((it) => {
+          const fill = h('i', { class: 'disk-fill' });
+          fill.style.width = `${Math.max(2, Math.round(((it.bytes || 0) / maxBytes) * 100))}%`;
+          return h(
+            'div',
+            { class: 'disk-row' },
+            h(
+              'div',
+              { class: 'disk-row-top' },
+              h('span', { title: it.path }, h('strong', null, it.label), ' ', h('small', { class: 'muted mono' }, it.path)),
+              h('span', { class: 'mono' }, it.human),
+            ),
+            h('div', { class: 'pbar' }, fill),
+          );
+        }),
+      );
+    })
+    .catch((err) => {
+      listEl.replaceChildren(h('p', { class: 'toast-error' }, err.message));
+    });
+}
+
+function overviewView(hdr) {
+  const gridEl = h('div', { class: 'overview-grid' });
+  const topBar = h(
+    'div',
+    { class: 'mon-ctrl' },
+    h('strong', { class: 'k-ico' }, icon('layout', 'ico-sm'), t('overviewTitle')),
+  );
+  const root = h('main', null, topBar, gridEl);
+  let timer = null;
+  let destroyed = false;
+
+  async function load() {
+    if (destroyed) return;
+    try {
+      const projects = await api('projects');
+      const summaries = await Promise.all(
+        projects.map((p) => api(`monitor/summary?project=${encodeURIComponent(p.id)}`).catch(() => ({ level: 'muted', text: '—' }))),
+      );
+      hdr.setConnState('online');
+      gridEl.replaceChildren(
+        ...projects.map((p, idx) => {
+          const sum = summaries[idx] || { level: 'muted', text: '—' };
+          const monCls = sum.level === 'ok' ? 'ok' : sum.level === 'warn' ? 'warn' : sum.level === 'bad' ? 'bad' : 'muted';
+          const ahead = Boolean(p.remote && p.deployed?.sha && p.remote !== p.deployed.sha);
+          return h(
+            'section',
+            { class: `overview-card status-${monCls}` },
+            h(
+              'div',
+              { class: 'overview-head' },
+              h('span', { class: 'k-ico' }, h('i', { class: `dot ${monCls}` }), h('strong', null, p.name || p.id)),
+              h('span', { class: 'badge-mini mono' }, sum.ms != null ? `${sum.ms}ms` : monCls),
+            ),
+            h(
+              'div',
+              { class: 'overview-meta mono small muted' },
+              h('span', null, p.deployed?.sha ? p.deployed.sha.slice(0, 7) : '—'),
+              p.autoDeployPaused ? h('span', { class: 'badge-mini badge-ref' }, t('pausedBadge')) : null,
+              ahead ? h('span', { class: 'badge-mini badge-action' }, t('overviewAhead', 1)) : h('span', null, t('overviewUpToDate')),
+            ),
+            h(
+              'div',
+              { class: 'overview-foot' },
+              h('a', { class: 'btn ghost', href: `#/p/${p.id}` }, t('overviewOpen')),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn primary',
+                  disabled: p.busy !== 'idle',
+                  onclick: async () => {
+                    try {
+                      await api(`projects/${encodeURIComponent(p.id)}/deploy`, { method: 'POST', body: {} });
+                      showToast(t('deployStarted'), 'ok');
+                      load();
+                    } catch (err) {
+                      showToast(err.message, 'bad');
+                    }
+                  },
+                },
+                icon('play', 'ico-sm'),
+                t('deployNow'),
+              ),
+            ),
+          );
+        }),
+      );
+    } catch (err) {
+      if (err instanceof AuthError) return route();
+      hdr.setConnState('reconnecting');
+    }
+    if (!destroyed) timer = setTimeout(load, 8000);
+  }
+
+  load();
+  return {
+    el: root,
+    destroy() {
+      destroyed = true;
+      clearTimeout(timer);
+    },
+  };
+}
+
 function handleBootFailure() {
   bootFailures += 1;
   const delay = backoffMs(bootFailures);
@@ -4614,6 +4999,8 @@ async function route() {
 
   if (hash === '/settings') {
     tab = 'settings';
+  } else if (hash === '/overview') {
+    tab = 'overview';
   } else if (hash === '/jobs') {
     tab = 'jobs';
   } else if (hash === '/fleet') {
@@ -4639,6 +5026,7 @@ async function route() {
 
   const hdr = buildHeader({ projectId, activeTab: tab, signedIn: session.signedIn });
   if (tab === 'monitor') view = monitorView(projectId, hdr);
+  else if (tab === 'overview') view = overviewView(hdr);
   else if (tab === 'units') view = unitsView(projectId, hdr, unitsTarget);
   else if (tab === 'jobs') view = jobsView(hdr);
   else if (tab === 'fleet') view = fleetView(hdr);

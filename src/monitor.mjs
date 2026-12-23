@@ -1315,3 +1315,70 @@ export class Monitor {
     return { level: diag.level, text, ms, title: diag.title };
   }
 }
+
+function formatBytesHuman(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+async function measureDirBytes(targetPath) {
+  if (process.platform === 'win32') return null;
+  try {
+    const { stdout } = await execFileAsync('du', ['-sb', targetPath], { timeout: 4000, windowsHide: true });
+    const num = Number(String(stdout).trim().split(/\s+/u)[0]);
+    return Number.isFinite(num) && num >= 0 ? num : null;
+  } catch {
+    try {
+      const { stdout } = await execFileAsync('du', ['-sk', targetPath], { timeout: 4000, windowsHide: true });
+      const kb = Number(String(stdout).trim().split(/\s+/u)[0]);
+      return Number.isFinite(kb) && kb >= 0 ? kb * 1024 : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+/** Measures disk usage of key deployed directories, logs, and systemd journal. Never throws. */
+export async function getDiskBreakdown(config) {
+  const candidates = [];
+  const seen = new Set();
+  const push = (id, label, path) => {
+    if (!path || seen.has(path)) return;
+    seen.add(path);
+    candidates.push({ id, label, path });
+  };
+  if (config?.dataDir) push('data', 'deployed data', config.dataDir);
+  for (const p of config?.projects ?? []) {
+    const target = p.strategy === 'releases' ? p.release?.dir : p.workdir;
+    if (target) push(`proj:${p.id}`, `${p.name || p.id} (${p.strategy})`, target);
+  }
+  if (process.platform === 'linux') push('varlog', '/var/log', '/var/log');
+
+  const items = [];
+  for (const c of candidates) {
+    const bytes = await measureDirBytes(c.path);
+    if (bytes !== null) {
+      items.push({ ...c, bytes, human: formatBytesHuman(bytes) });
+    }
+  }
+
+  if (process.platform === 'linux') {
+    try {
+      const { stdout } = await execFileAsync('journalctl', ['--disk-usage'], { timeout: 4000, windowsHide: true });
+      const m = /take up\s+([\d.]+)\s*([KMGT])/iu.exec(String(stdout));
+      if (m) {
+        const mult = { K: 1024, M: 1024 ** 2, G: 1024 ** 3, T: 1024 ** 4 }[m[2].toUpperCase()] ?? 1;
+        const bytes = Math.round(Number(m[1]) * mult);
+        items.push({ id: 'journald', label: 'systemd journal', path: '/var/log/journal', bytes, human: formatBytesHuman(bytes) });
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  items.sort((a, b) => b.bytes - a.bytes);
+  return { items, platform: process.platform };
+}

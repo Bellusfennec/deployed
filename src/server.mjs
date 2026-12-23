@@ -5,8 +5,10 @@ import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { FailureLimiter, parseCookies, Sessions, verifyPassword } from './auth.mjs';
 import { readRawConfig, saveRawConfig } from './config.mjs';
+import { nextRun, validateCron } from './cron.mjs';
 import { diagnoseAll } from './doctor.mjs';
 import { readEnvDocument, saveEnvFile, serializeEnvEntries } from './env-editor.mjs';
+import { getDiskBreakdown } from './monitor.mjs';
 import { Conflict, NotFound } from './scheduler.mjs';
 import { FINISHED } from './run.mjs';
 import { BADGE_COLORS, renderBadgeSvg } from './status-page.mjs';
@@ -24,6 +26,7 @@ const FILES = {
   '/i18n.js': ['i18n.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
   '/status.js': ['status.js', 'text/javascript; charset=utf-8'],
   '/status.html': ['status.html', 'text/html; charset=utf-8'],
 };
@@ -423,6 +426,44 @@ export function createApp({
         projectId: url.searchParams.get('project'),
         range: url.searchParams.get('range') || '24h',
       }));
+    }
+    if (path === '/api/monitor/disk' && method === 'GET') {
+      return json(res, 200, await getDiskBreakdown(state.config));
+    }
+    if (path === '/api/cron/preview' && method === 'POST') {
+      const body = await readBody(req);
+      const schedule = String(body?.schedule ?? '').trim();
+      const err = validateCron(schedule);
+      if (err) return json(res, 200, { ok: false, error: err });
+      const nxt = nextRun(schedule);
+      return json(res, 200, { ok: true, nextRunAt: nxt ? nxt.toISOString() : null });
+    }
+    if (path === '/api/fleet/test' && method === 'POST') {
+      const body = await readBody(req);
+      const rawUrl = String(body?.url ?? '').trim().replace(/\/+$/u, '');
+      const token = String(body?.token ?? '').trim();
+      if (!/^https?:\/\//iu.test(rawUrl)) return json(res, 200, { ok: false, error: 'URL must start with http:// or https://' });
+      const t0 = Date.now();
+      const headers = { 'X-Requested-With': 'deployed' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      try {
+        const sumRes = await fetch(`${rawUrl}/api/monitor/summary`, { headers, signal: AbortSignal.timeout(6000) });
+        if (!sumRes.ok) return json(res, 200, { ok: false, ms: Date.now() - t0, error: `HTTP ${sumRes.status}` });
+        const summary = await sumRes.json();
+        let projectsCount = null;
+        try {
+          const pRes = await fetch(`${rawUrl}/api/projects`, { headers, signal: AbortSignal.timeout(4000) });
+          if (pRes.ok) {
+            const pList = await pRes.json();
+            if (Array.isArray(pList)) projectsCount = pList.length;
+          }
+        } catch {
+          /* optional */
+        }
+        return json(res, 200, { ok: true, ms: Date.now() - t0, level: summary?.level || 'ok', projectsCount });
+      } catch (err) {
+        return json(res, 200, { ok: false, ms: Date.now() - t0, error: err.message || 'unreachable' });
+      }
     }
 
     if (path === '/api/units' && method === 'GET') {

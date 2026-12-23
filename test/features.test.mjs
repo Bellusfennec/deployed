@@ -194,6 +194,37 @@ test('end-to-end features: pause, actions, env editor, public status, badges, jo
     const monData = await (await fetch(`${srv.base}/api/monitor/data?project=demo&range=24h`, { headers: authHeaders })).json();
     assert.ok(Array.isArray(monData.deploys));
 
+    // Cron preview, Disk breakdown, Fleet test, PWA manifest
+    const manifestRes = await fetch(`${srv.base}/manifest.webmanifest`);
+    assert.equal(manifestRes.status, 200);
+    assert.equal((await manifestRes.json()).short_name, 'deployed');
+
+    const cronOk = await (await fetch(`${srv.base}/api/cron/preview`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ schedule: '0 3 * * *' }),
+    })).json();
+    assert.equal(cronOk.ok, true);
+    assert.ok(cronOk.nextRunAt);
+
+    const cronBad = await (await fetch(`${srv.base}/api/cron/preview`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ schedule: 'not-a-cron' }),
+    })).json();
+    assert.equal(cronBad.ok, false);
+
+    const diskRes = await (await fetch(`${srv.base}/api/monitor/disk`, { headers: authHeaders })).json();
+    assert.ok(Array.isArray(diskRes.items));
+
+    const testNodeRes = await (await fetch(`${srv.base}/api/fleet/test`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ url: srv.base, token: 'fleet-secret-token' }),
+    })).json();
+    assert.equal(testNodeRes.ok, true);
+    assert.equal(testNodeRes.projectsCount, 1);
+
     // FleetManager polling a remote node (#10)
     const hubCfg = normalizeConfig(
       {

@@ -1073,7 +1073,7 @@ export function deployProgressCard(run, timings, { now = Date.now(), repo = null
   );
 }
 
-export function deploySummaryCard(run, analysis, { onRetry, onRetryFromStep, onShowDiff, onJumpToError, repo = null } = {}) {
+export function deploySummaryCard(run, analysis, { onRetry, onRetryFromStep, onShowDiff, onJumpToError, onCopyError, repo = null } = {}) {
   if (!run) return null;
   const totalMs = run.startedAt && run.finishedAt ? new Date(run.finishedAt) - new Date(run.startedAt) : null;
   const dt = computeDowntimeMs(run);
@@ -1110,6 +1110,9 @@ export function deploySummaryCard(run, analysis, { onRetry, onRetryFromStep, onS
   if (run.status === 'failed' || run.status === 'cancelled') {
     if (analysis?.totalErrors > 0 && onJumpToError) {
       actions.push(h('button', { type: 'button', class: 'btn ghost', onclick: onJumpToError }, icon('alertTriangle', 'ico-sm'), t('jumpToError')));
+    }
+    if (onCopyError) {
+      actions.push(h('button', { type: 'button', class: 'btn ghost', onclick: onCopyError }, icon('copy', 'ico-sm'), t('copyErrorAi')));
     }
     if (onRetry) {
       actions.push(h('button', { type: 'button', class: 'btn primary', onclick: onRetry }, icon('refresh', 'ico-sm'), t('retryDeploy')));
