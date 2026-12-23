@@ -379,7 +379,7 @@ const DICT = {
     // Deploy markers (#2)
     deployMarkers: 'Deploys',
     deployMarkersTip: 'Show vertical deploy/rollback markers on monitoring charts',
-    deployMarkerTip: (kind, sha, subject) => `${kind === 'rollback' ? 'Rollback' : 'Deploy'}${sha ? ` ${sha}` : ''}${subject ? ` · ${subject}` : ''}`,
+    deployMarkerTip: (kind, sha, subject, author) => `${kind === 'rollback' ? 'Rollback' : 'Deploy'}${sha ? ` ${sha}` : ''}${subject ? ` · ${subject}` : ''}${author ? ` (${author})` : ''}`,
     // Actions (#4)
     actions: 'Actions',
     actionRun: 'Action',
@@ -518,7 +518,7 @@ const DICT = {
     errorCopied: 'Error context copied',
     tabOverview: 'Overview',
     overviewTitle: 'All projects',
-    overviewAhead: (n) => `+${n} new`,
+    overviewAhead: 'New commits',
     overviewUpToDate: 'Up to date',
     overviewOpen: 'Open',
     diskBreakdownTitle: 'Disk usage breakdown',
@@ -912,7 +912,7 @@ const DICT = {
     // Deploy markers (#2)
     deployMarkers: 'Деплои',
     deployMarkersTip: 'Показать вертикальные маркеры деплоев и откатов на графиках',
-    deployMarkerTip: (kind, sha, subject) => `${kind === 'rollback' ? 'Откат' : 'Деплой'}${sha ? ` ${sha}` : ''}${subject ? ` · ${subject}` : ''}`,
+    deployMarkerTip: (kind, sha, subject, author) => `${kind === 'rollback' ? 'Откат' : 'Деплой'}${sha ? ` ${sha}` : ''}${subject ? ` · ${subject}` : ''}${author ? ` (${author})` : ''}`,
     // Actions (#4)
     actions: 'Действия',
     actionRun: 'Действие',
@@ -1051,7 +1051,7 @@ const DICT = {
     errorCopied: 'Контекст ошибки скопирован',
     tabOverview: 'Обзор',
     overviewTitle: 'Все проекты',
-    overviewAhead: (n) => `+${n} нов.`,
+    overviewAhead: 'Есть коммиты',
     overviewUpToDate: 'Актуально',
     overviewOpen: 'Открыть',
     diskBreakdownTitle: 'Кто занимает диск',

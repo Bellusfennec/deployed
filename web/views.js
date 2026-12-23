@@ -911,6 +911,7 @@ export function historyTable(runs, { project, selected, onSelect, repo = null })
             run.targetRef ? h('span', { class: 'badge-mini badge-ref' }, icon('tag', 'ico-sm'), run.targetRef) : null,
             run.targetRef ? ' ' : null,
             h('span', null, run.subject ?? run.actionLabel ?? ''),
+            run.author ? h('span', { class: 'muted small' }, ` · ${run.author}`) : null,
             h('div', { class: 'muted small' }, `${run.kind === 'action' ? t('actionRun') : t(`kind.${run.kind}`)} · ${t(`trigger.${run.trigger}`)}`),
           ),
           h('td', null, ms === null ? dash : duration(ms)),
@@ -1006,6 +1007,8 @@ export function archiveRunBanner(run, { liveRunning = false, repo = null, onBack
       icon('history', 'ico-sm'),
       h('span', null, t('viewingPastRun', '', when)),
       run.sha ? shaLink(run.sha, repoCommitUrl(repo, run.sha)) : null,
+      run.subject ? h('span', { class: 'small' }, run.subject) : null,
+      run.author ? h('span', { class: 'muted small' }, `· ${run.author}`) : null,
       liveRunning
         ? h('span', { class: 'summary-chip warn' }, h('i', { class: 'dot warn pulse' }), t('newDeployRunning'))
         : null,
@@ -1057,6 +1060,7 @@ export function deployProgressCard(run, timings, { now = Date.now(), repo = null
         h('strong', null, stepText),
         run.sha ? shaLink(run.sha, repoCommitUrl(repo, run.sha)) : null,
         run.subject ? h('span', { class: 'muted small' }, run.subject) : null,
+        run.author ? h('span', { class: 'muted small' }, `· ${run.author}`) : null,
       ),
       h(
         'div',
@@ -1198,8 +1202,8 @@ export function pendingChangesBanner(pending, { busy = false, onDeploy, onCustom
               'div',
               { class: 'diff-row' },
               shaLink(c.h, null),
-              h('span', { class: 'muted' }, c.author),
               h('span', null, c.subject),
+              c.author ? h('span', { class: 'muted small' }, `· ${c.author}`) : null,
             ),
           ),
           rest > 0 ? h('div', { class: 'muted small' }, t('pendingMore', rest)) : null,

@@ -22,7 +22,7 @@ function deployMarkersOverlay(deploys, t0, t1, height, projectId) {
     if (!Number.isFinite(dep.ts) || dep.ts < t0 || dep.ts > t1) continue;
     const x = ((dep.ts - t0) / span) * 100;
     const cls = dep.kind === 'rollback' ? 'dm-rollback' : dep.status === 'failed' ? 'dm-fail' : 'dm-ok';
-    const tip = `${fmtTime(dep.ts)} · ${t('deployMarkerTip', dep.kind, dep.sha, dep.subject)}`;
+    const tip = `${fmtTime(dep.ts)} · ${t('deployMarkerTip', dep.kind, dep.sha, dep.subject, dep.author)}`;
     const g = svgEl('g', { class: `deploy-marker ${cls}`, 'data-tip': tip }, [
       svgEl('line', { x1: x.toFixed(2), y1: 0, x2: x.toFixed(2), y2: height }),
       svgEl('rect', { class: 'dm-hit', x: Math.max(0, x - 1.2).toFixed(2), y: 0, width: 2.4, height }),

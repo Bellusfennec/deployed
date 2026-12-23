@@ -419,6 +419,7 @@ function cycleTheme() {
   if (next) document.documentElement.dataset.theme = next;
   else delete document.documentElement.dataset.theme;
   storeSet('deployed.theme', next);
+  window.dispatchEvent(new Event('deployed:theme'));
 }
 
 function loginView() {
@@ -566,6 +567,12 @@ function buildHeader({ projectId, activeTab, signedIn }) {
   );
 
   const themeLabel = () => `${t('theme')}: ${document.documentElement.dataset.theme || 'auto'}`;
+  const syncThemeBtn = () => {
+    const lbl = themeLabel();
+    themeBtn.title = lbl;
+    themeBtn.setAttribute('aria-label', lbl);
+    themeBtn.replaceChildren(icon(themeIconName(), 'ico-sm ico-pop'));
+  };
   const themeBtn = h(
     'button',
     {
@@ -573,16 +580,12 @@ function buildHeader({ projectId, activeTab, signedIn }) {
       type: 'button',
       title: themeLabel(),
       'aria-label': themeLabel(),
-      onclick: () => {
-        cycleTheme();
-        const lbl = themeLabel();
-        themeBtn.title = lbl;
-        themeBtn.setAttribute('aria-label', lbl);
-        themeBtn.replaceChildren(icon(themeIconName(), 'ico-sm ico-pop'));
-      },
+      onclick: () => cycleTheme(),
     },
     icon(themeIconName(), 'ico-sm'),
   );
+  window.addEventListener('deployed:theme', syncThemeBtn);
+  headerCleanups.push(() => window.removeEventListener('deployed:theme', syncThemeBtn));
 
   const isMac = /Mac|iPhone|iPad/iu.test(navigator.platform || navigator.userAgent);
   const cmdLabel = isMac ? '⌘K' : 'Ctrl+K';
@@ -4233,6 +4236,7 @@ function openDeployRefModal(projectId, onDeploy = null) {
         icon('gitCommit', 'ico-sm'),
         h('span', { class: 'mono' }, c.short),
         h('span', { class: 'ref-subj' }, c.subject),
+        c.author ? h('span', { class: 'muted small ref-author' }, c.author) : null,
       ),
     );
     if (!nodes.length) nodes.push(h('p', { class: 'muted small' }, t('deployRefEmpty')));
@@ -4878,8 +4882,16 @@ function overviewView(hdr) {
               { class: 'overview-meta mono small muted' },
               h('span', { class: 'k-ico' }, icon('gitCommit', 'ico-sm'), p.deployed?.sha ? p.deployed.sha.slice(0, 7) : '—'),
               p.autoDeployPaused ? h('span', { class: 'badge-mini badge-ref' }, icon('pause', 'ico-sm'), t('pausedBadge')) : null,
-              ahead ? h('span', { class: 'badge-mini badge-action' }, t('overviewAhead', 1)) : h('span', null, t('overviewUpToDate')),
+              ahead ? h('span', { class: 'badge-mini badge-action' }, t('overviewAhead')) : h('span', null, t('overviewUpToDate')),
             ),
+            p.deployed?.subject
+              ? h(
+                  'div',
+                  { class: 'overview-commit small muted', title: `${p.deployed.subject}${p.deployed.author ? ` · ${p.deployed.author}` : ''}` },
+                  p.deployed.subject,
+                  p.deployed.author ? h('span', { class: 'muted' }, ` · ${p.deployed.author}`) : null,
+                )
+              : null,
             h(
               'div',
               { class: 'overview-foot' },

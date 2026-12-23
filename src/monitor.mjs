@@ -1153,6 +1153,7 @@ export class Monitor {
             kind: r.kind,
             status: r.status,
             subject: r.subject || '',
+            author: r.author || r.diff?.author || '',
           }))
           .filter((d) => Number.isFinite(d.ts) && d.ts >= tStart && d.ts <= now)
           .sort((a, b) => a.ts - b.ts);
