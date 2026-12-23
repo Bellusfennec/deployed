@@ -6,7 +6,7 @@ const URL_TOKEN = /(\bhttps?:\/\/)[^\s/@:]+@/giu;
 /** Values shorter than this are not treated as secrets: replacing "1" would shred the log. */
 const MIN_SECRET_LENGTH = 6;
 
-const SECRET_KEY = /secret|token|passw|credential|private|api[_-]?key|auth|_key$|^key$/iu;
+export const SECRET_KEY = /secret|token|passw|credential|private|api[_-]?key|auth|_key$|^key$/iu;
 
 /** Only values whose variable name says "secret": hiding every value would shred ordinary logs. */
 export function secretValues(env) {

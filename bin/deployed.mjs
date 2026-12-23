@@ -21,6 +21,8 @@ import { runAdd } from '../src/add.mjs';
 import { hashPassword } from '../src/auth.mjs';
 import { ConfigError, loadConfig, normalizeConfig, readRawConfig, saveRawConfig } from '../src/config.mjs';
 import { diagnoseAll, fixAll, runWebDoctorFix } from '../src/doctor.mjs';
+import { JobScheduler } from '../src/cron.mjs';
+import { FleetManager } from '../src/fleet.mjs';
 import { Monitor } from '../src/monitor.mjs';
 import { Scheduler } from '../src/scheduler.mjs';
 import { createApp } from '../src/server.mjs';
@@ -708,8 +710,10 @@ async function serve(config, configPath) {
 
   const scheduler = new Scheduler({ config, store, bus, log: say });
   const monitor = new Monitor({ config, scheduler, dataDir: config.dataDir });
+  const jobScheduler = new JobScheduler({ config, dataDir: config.dataDir, bus, log: say });
   const versionWatcher = new CodeWatcher(root);
   await versionWatcher.init();
+  const fleetManager = new FleetManager({ config, scheduler, monitor, versionWatcher, log: say });
 
   let stopping = false;
   let server;
@@ -718,10 +722,11 @@ async function serve(config, configPath) {
     stopping = true;
     say(`${signal}: no new runs; waiting for the one in progress`);
     versionWatcher.stop();
+    fleetManager.stop();
     monitor.stop();
     server?.close();
     server?.closeAllConnections?.();
-    await scheduler.stop();
+    await Promise.all([scheduler.stop(), jobScheduler.stop()]);
     process.exit(exitCode);
   };
 
@@ -729,6 +734,8 @@ async function serve(config, configPath) {
     say('reloading configuration');
     await scheduler.reloadConfig(nextConfig);
     monitor.reloadConfig(nextConfig);
+    await jobScheduler.reloadConfig(nextConfig);
+    fleetManager.reloadConfig(nextConfig);
   };
 
   const onSelfUpdate = () =>
@@ -744,6 +751,8 @@ async function serve(config, configPath) {
     scheduler,
     store,
     monitor,
+    jobScheduler,
+    fleetManager,
     versionWatcher,
     daemonLog,
     bus,
@@ -761,7 +770,9 @@ async function serve(config, configPath) {
   });
 
   await scheduler.start();
+  await jobScheduler.start();
   monitor.start();
+  fleetManager.start();
   versionWatcher.startWatching({
     enabled: config.selfUpdate?.autoReloadCode !== false,
     scheduler,

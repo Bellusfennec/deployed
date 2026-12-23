@@ -18,7 +18,7 @@ export class Run {
     );
   }
 
-  static create({ store, project, redact, bus, kind, trigger, target = null }) {
+  static create({ store, project, redact, bus, kind, trigger, target = null, action = null, targetRef = null }) {
     const data = {
       id: newRunId(),
       project: project.id,
@@ -26,13 +26,16 @@ export class Run {
       trigger,
       status: 'queued',
       sha: null,
-      subject: null,
+      subject: action ? (action.label || action.id) : null,
       author: null,
       commitDate: null,
       diff: null,
       healthAttempts: null,
       steps: [],
       target,
+      actionId: action?.id ?? null,
+      actionLabel: action?.label ?? null,
+      targetRef: targetRef ?? null,
       release: null,
       note: null,
       createdAt: new Date().toISOString(),

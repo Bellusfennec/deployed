@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -5,9 +6,11 @@ import { dirname, join, resolve } from 'node:path';
 import { FailureLimiter, parseCookies, Sessions, verifyPassword } from './auth.mjs';
 import { readRawConfig, saveRawConfig } from './config.mjs';
 import { diagnoseAll } from './doctor.mjs';
+import { readEnvDocument, saveEnvFile, serializeEnvEntries } from './env-editor.mjs';
 import { Conflict, NotFound } from './scheduler.mjs';
 import { FINISHED } from './run.mjs';
-import { controlUnit, getUnitJournal, getUnitStatus, readLogFile, resolveLogs, resolveUnits } from './units.mjs';
+import { BADGE_COLORS, renderBadgeSvg } from './status-page.mjs';
+import { controlUnit, getUnitJournal, getUnitStatus, readLogFile, resolveLogs, resolveUnits, streamLogFile, streamUnitJournal } from './units.mjs';
 
 const COOKIE = 'deployed_session';
 const FILES = {
@@ -21,6 +24,8 @@ const FILES = {
   '/i18n.js': ['i18n.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
+  '/status.js': ['status.js', 'text/javascript; charset=utf-8'],
+  '/status.html': ['status.html', 'text/html; charset=utf-8'],
 };
 const SECURITY = {
   'content-security-policy':
@@ -73,6 +78,8 @@ export function createApp({
   scheduler,
   store,
   monitor = null,
+  jobScheduler = null,
+  fleetManager = null,
   versionWatcher = null,
   daemonLog = null,
   bus,
@@ -213,20 +220,120 @@ export function createApp({
     });
   }
 
+  const FLEET_GET_PATHS = new Set(['/api/meta', '/api/projects', '/api/monitor/summary', '/api/monitor/data', '/api/jobs']);
+
+  function isValidFleetBearer(req, path, method) {
+    if (method !== 'GET' || !FLEET_GET_PATHS.has(path)) return false;
+    const expected = state.config.fleet?.apiToken;
+    if (!expected) return false;
+    const auth = String(req.headers.authorization ?? '');
+    if (!auth.startsWith('Bearer ')) return false;
+    const given = auth.slice(7).trim();
+    if (!given) return false;
+    const a = Buffer.from(given, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length) return false;
+    return timingSafeEqual(a, b);
+  }
+
+  function sseWrite(res, name, data, eventId) {
+    if (res.writableEnded) return;
+    res.write(`${eventId === undefined ? '' : `id: ${eventId}\n`}event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
+  }
+
+  function streamJobRun(req, res, jobId, runId, url) {
+    if (!jobScheduler) throw new HttpError(404, 'jobs disabled');
+    let sent = Number(url.searchParams.get('from') ?? req.headers['last-event-id'] ?? 0) || 0;
+    res.writeHead(200, {
+      ...SECURITY,
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-accel-buffering': 'no',
+    });
+    const onLog = (chunk) => {
+      if (chunk.job !== jobId || chunk.run !== runId || chunk.from < sent) return;
+      sent = chunk.from + Buffer.byteLength(chunk.text);
+      sseWrite(res, 'log', { text: chunk.text }, sent);
+    };
+    const onRun = (run) => {
+      if (run.job !== jobId || run.id !== runId) return;
+      sseWrite(res, 'run', run);
+      if (FINISHED.includes(run.status)) close();
+    };
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) res.write(': ping\n\n');
+    }, 15_000);
+    function close() {
+      clearInterval(heartbeat);
+      bus.off('job-log', onLog);
+      bus.off('job-run', onRun);
+      if (!res.writableEnded) {
+        sseWrite(res, 'end', {});
+        res.end();
+      }
+    }
+    bus.on('job-log', onLog);
+    bus.on('job-run', onRun);
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      bus.off('job-log', onLog);
+      bus.off('job-run', onRun);
+    });
+    Promise.all([jobScheduler.readLog(jobId, runId, sent), jobScheduler.loadRun(jobId, runId)]).then(([backlog, run]) => {
+      if (res.writableEnded) return;
+      if (backlog.text) sseWrite(res, 'log', { text: backlog.text }, backlog.next);
+      sent = Math.max(sent, backlog.next);
+      if (!run) return close();
+      sseWrite(res, 'run', run);
+      if (FINISHED.includes(run.status)) close();
+    });
+  }
+
   async function api(req, res, url, path) {
     const method = req.method;
     if (path === '/api/health' && method === 'GET') return json(res, 200, { ok: true });
+
+    // Public Status Page & SVG Badges (#8) — only exposed when explicitly enabled
+    if (method === 'GET' && path === '/api/public/status') {
+      if (!monitor || !state.config.monitor?.publicStatus?.enabled) throw new HttpError(404, 'public status disabled');
+      return json(res, 200, monitor.getPublicStatus());
+    }
+    const badgeMatch = /^\/api\/badge(?:\/([a-z0-9-]+))?\.svg$/u.exec(path);
+    if (method === 'GET' && badgeMatch) {
+      if (!monitor || !state.config.monitor?.publicStatus?.enabled) throw new HttpError(404, 'badges disabled');
+      const pub = monitor.getPublicStatus();
+      const targetId = badgeMatch[1] || null;
+      let label = pub.title || 'status';
+      let level = pub.overall;
+      let extra = '';
+      if (targetId) {
+        const svc = pub.services.find((s) => s.id === targetId);
+        if (!svc) throw new HttpError(404, 'no such service');
+        label = svc.name || svc.id;
+        level = svc.level;
+        if (svc.uptime24h != null) extra = ` ${svc.uptime24h}%`;
+      }
+      const statusText = (level === 'ok' ? 'operational' : level === 'warn' ? 'degraded' : level === 'bad' ? 'down' : 'unknown') + extra;
+      const svg = renderBadgeSvg({ label, statusText, color: BADGE_COLORS[level] || BADGE_COLORS.muted });
+      return send(res, 200, svg, {
+        'content-type': 'image/svg+xml; charset=utf-8',
+        'cache-control': 'public, max-age=30',
+        'cross-origin-resource-policy': 'cross-origin',
+      });
+    }
+
     if (path === '/api/login' && method === 'POST') {
       checkSameOrigin(req);
       return login(req, res);
     }
     const authEnabled = state.config.auth?.enabled !== false;
     const token = parseCookies(req.headers.cookie)[COOKIE];
+    const fleetAuthorized = isValidFleetBearer(req, path, method);
     // Asked before sign-in too, and answered 200, so the login page does not log an error.
     if (path === '/api/session' && method === 'GET') {
       return json(res, 200, { signedIn: !authEnabled || sessions.valid(token) });
     }
-    if (authEnabled && !sessions.valid(token)) throw new HttpError(401, 'sign in');
+    if (authEnabled && !sessions.valid(token) && !fleetAuthorized) throw new HttpError(401, 'sign in');
     if (method !== 'GET') checkSameOrigin(req);
     if (path === '/api/logout' && method === 'POST') {
       if (token) sessions.destroy(token);
@@ -243,11 +350,26 @@ export function createApp({
         allowWebUpdate: Boolean(onSelfUpdate && state.config.selfUpdate?.allowWebUpdate !== false),
         allowDoctorFix: Boolean(onDoctorFix),
         monitorEnabled: state.config.monitor?.enabled !== false,
-        projects: state.config.projects.map((p) => ({
-          id: p.id,
-          name: p.name,
-          primaryUnit: p.primaryUnit,
-        })),
+        publicStatusEnabled: Boolean(state.config.monitor?.publicStatus?.enabled),
+        jobsCount: (state.config.jobs ?? []).length,
+        fleetEnabled: Boolean(fleetManager && (state.config.fleet?.nodes?.length ?? 0) > 0),
+        projects: state.config.projects.map((p) => {
+          const units = resolveUnits(state.config, p.id);
+          const prim = p.primaryUnit ? units.find((u) => u.unit === p.primaryUnit || u.id === p.primaryUnit || u.unit === `${p.primaryUnit}.service`) : null;
+          return {
+            id: p.id,
+            name: p.name,
+            primaryUnit: p.primaryUnit,
+            allowControlPrimaryUnit: Boolean(prim?.allowControl),
+            hasEnvFile: Boolean(p.envFile && p.allowEnvEdit !== false && state.config.ui?.allowConfigEdit !== false),
+            actions: (p.actions ?? []).map((a) => ({
+              id: a.id,
+              label: a.label,
+              confirm: Boolean(a.confirm),
+              description: a.description || '',
+            })),
+          };
+        }),
       });
     }
 
@@ -306,7 +428,7 @@ export function createApp({
     if (path === '/api/units' && method === 'GET') {
       return json(res, 200, resolveUnits(state.config, url.searchParams.get('project')));
     }
-    const unitMatch = /^\/api\/units\/([^/]+)\/(status|journal|control)$/u.exec(path);
+    const unitMatch = /^\/api\/units\/([^/]+)\/(status|journal|stream|control)$/u.exec(path);
     if (unitMatch) {
       const [, unitId, action] = unitMatch;
       const units = resolveUnits(state.config, url.searchParams.get('project'));
@@ -319,6 +441,33 @@ export function createApp({
           timezone: state.config.ui?.timezone || 'local',
         });
         return json(res, 200, { unit: unitSpec.unit, text });
+      }
+      if (action === 'stream' && method === 'GET') {
+        res.writeHead(200, {
+          ...SECURITY,
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-accel-buffering': 'no',
+        });
+        const hb = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n'); }, 15_000);
+        const sub = streamUnitJournal(unitSpec.unit, {
+          lines: Number(url.searchParams.get('lines')) || 150,
+          timezone: state.config.ui?.timezone || 'local',
+          onLine: (line) => sseWrite(res, 'line', { text: line }),
+          onError: (msg) => sseWrite(res, 'error', { error: msg }),
+          onClose: () => {
+            clearInterval(hb);
+            if (!res.writableEnded) {
+              sseWrite(res, 'end', {});
+              res.end();
+            }
+          },
+        });
+        req.on('close', () => {
+          clearInterval(hb);
+          sub.close();
+        });
+        return;
       }
       if (action === 'control' && method === 'POST') {
         if (!unitSpec.allowControl) throw new HttpError(403, 'control disabled for this unit');
@@ -336,12 +485,74 @@ export function createApp({
       const logs = resolveLogs(state.config, url.searchParams.get('project'));
       return json(res, 200, Object.values(logs).map(({ id, label, step, scope }) => ({ id, label, step, scope })));
     }
+    const logStreamMatch = /^\/api\/logs\/([a-zA-Z0-9._-]+)\/stream$/u.exec(path);
+    if (logStreamMatch && method === 'GET') {
+      const logs = resolveLogs(state.config, url.searchParams.get('project'));
+      const entry = logs[logStreamMatch[1]];
+      if (!entry) throw new HttpError(404, 'no such log');
+      res.writeHead(200, {
+        ...SECURITY,
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-accel-buffering': 'no',
+      });
+      const hb = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n'); }, 15_000);
+      const sub = streamLogFile(entry.path, {
+        onChunk: (text) => sseWrite(res, 'log', { text }),
+        onError: (msg) => sseWrite(res, 'error', { error: msg }),
+      });
+      req.on('close', () => {
+        clearInterval(hb);
+        sub.close();
+      });
+      return;
+    }
     const logMatch = /^\/api\/logs\/([a-zA-Z0-9._-]+)$/u.exec(path);
     if (logMatch && method === 'GET') {
       const logs = resolveLogs(state.config, url.searchParams.get('project'));
       const entry = logs[logMatch[1]];
       if (!entry) throw new HttpError(404, 'no such log');
       return json(res, 200, { id: entry.id, label: entry.label, text: readLogFile(entry.path) });
+    }
+
+    // Scheduled Jobs (#9)
+    if (path === '/api/jobs' && method === 'GET') {
+      if (!jobScheduler) return json(res, 200, []);
+      return json(res, 200, await jobScheduler.list());
+    }
+    const jobMatch = /^\/api\/jobs\/([a-z0-9-]+)(?:\/(run|cancel)|\/runs\/([0-9a-f-]+)(?:\/(log|stream))?)?$/u.exec(path);
+    if (jobMatch) {
+      if (!jobScheduler) throw new HttpError(404, 'jobs disabled');
+      const [, jobId, action, runId, sub] = jobMatch;
+      try {
+        if (action === 'run' && method === 'POST') return json(res, 202, await jobScheduler.runNow(jobId));
+        if (action === 'cancel' && method === 'POST') {
+          jobScheduler.cancel(jobId);
+          return json(res, 202, { ok: true });
+        }
+        if (method !== 'GET') throw new HttpError(405, 'use GET');
+        if (!runId) return json(res, 200, await jobScheduler.detail(jobId));
+        if (sub === 'stream') return streamJobRun(req, res, jobId, runId, url);
+        if (sub === 'log') return json(res, 200, await jobScheduler.readLog(jobId, runId, Number(url.searchParams.get('from')) || 0));
+        const run = await jobScheduler.loadRun(jobId, runId);
+        if (!run) throw new HttpError(404, 'no such job run');
+        return json(res, 200, run);
+      } catch (err) {
+        if (err instanceof HttpError) throw err;
+        if (err.code === 'CONFLICT') throw new HttpError(409, err.message);
+        if (/^no job/u.test(err.message)) throw new HttpError(404, err.message);
+        throw err;
+      }
+    }
+
+    // Multi-server Fleet (#10)
+    if (path === '/api/fleet' && method === 'GET') {
+      if (!fleetManager) return json(res, 200, { ts: new Date().toISOString(), totals: { nodes: 0, online: 0, offline: 0, degraded: 0, projects: 0 }, nodes: [] });
+      return json(res, 200, await fleetManager.getSnapshot());
+    }
+    if (path === '/api/fleet/refresh' && method === 'POST') {
+      if (!fleetManager) throw new HttpError(404, 'fleet disabled');
+      return json(res, 200, await fleetManager.pollNow());
     }
 
     if (path === '/api/config') {
@@ -368,7 +579,66 @@ export function createApp({
     }
 
     if (path === '/api/projects' && method === 'GET') return json(res, 200, await scheduler.list());
-    const m = /^\/api\/projects\/([a-z0-9-]+)(?:\/(deploy|cancel|rollback)|\/(timings|pending)|\/runs\/([0-9a-f-]+)(?:\/(log|stream)|\/steps\/(\d+)\/log)?)?$/u.exec(path);
+    const actionMatch = /^\/api\/projects\/([a-z0-9-]+)\/actions\/([a-z0-9-]+)$/u.exec(path);
+    if (actionMatch) {
+      if (method !== 'POST') throw new HttpError(405, 'use POST');
+      const [, id, actionId] = actionMatch;
+      const action = scheduler.runAction(id, actionId);
+      return json(res, 202, { ok: true, actionId: action.id });
+    }
+    const envMatch = /^\/api\/projects\/([a-z0-9-]+)\/env$/u.exec(path);
+    if (envMatch) {
+      const [, id] = envMatch;
+      const proj = scheduler.project(id);
+      if (state.config.ui?.allowConfigEdit === false || !proj.envFile || proj.allowEnvEdit === false) {
+        throw new HttpError(403, 'env editor disabled for this project');
+      }
+      if (method === 'GET') {
+        const doc = await readEnvDocument(proj.envFile);
+        const units = resolveUnits(state.config, id);
+        const prim = proj.primaryUnit ? units.find((u) => u.unit === proj.primaryUnit || u.id === proj.primaryUnit || u.unit === `${proj.primaryUnit}.service`) : null;
+        return json(res, 200, {
+          ...doc,
+          canRestart: Boolean(prim?.allowControl),
+          primaryUnit: prim?.unit ?? proj.primaryUnit ?? null,
+        });
+      }
+      if (method === 'PUT') {
+        const body = await readBody(req, MAX_CONFIG_BODY);
+        let content;
+        if (typeof body?.raw === 'string') {
+          content = body.raw;
+        } else if (Array.isArray(body?.entries)) {
+          try {
+            content = serializeEnvEntries(body.entries);
+          } catch (err) {
+            throw new HttpError(400, err.message);
+          }
+        } else {
+          throw new HttpError(400, 'provide entries array or raw text');
+        }
+        const saved = await saveEnvFile(proj.envFile, content);
+        let restarted = false;
+        let restartError = null;
+        if (body?.restart) {
+          const units = resolveUnits(state.config, id);
+          const prim = proj.primaryUnit ? units.find((u) => u.unit === proj.primaryUnit || u.id === proj.primaryUnit || u.unit === `${proj.primaryUnit}.service`) : null;
+          if (prim?.allowControl) {
+            try {
+              await controlUnit(prim, 'restart');
+              restarted = true;
+            } catch (err) {
+              restartError = err.message;
+            }
+          } else {
+            restartError = 'restart not permitted for primaryUnit';
+          }
+        }
+        return json(res, 200, { ...saved, restarted, restartError });
+      }
+      throw new HttpError(405, 'method not allowed');
+    }
+    const m = /^\/api\/projects\/([a-z0-9-]+)(?:\/(deploy|cancel|rollback|pause)|\/(timings|pending|refs)|\/runs\/([0-9a-f-]+)(?:\/(log|stream)|\/steps\/(\d+)\/log)?)?$/u.exec(path);
     if (!m) throw new HttpError(404, 'not found');
     const [, id, action, subFlag, runId, sub, stepIdx] = m;
     if (action) {
@@ -377,9 +647,13 @@ export function createApp({
         const body = await readBody(req);
         const skipSteps = Array.isArray(body?.skipSteps) ? body.skipSteps.filter((s) => typeof s === 'string') : [];
         const fromStep = Number.isInteger(body?.fromStep) && body.fromStep >= 0 ? body.fromStep : 0;
-        scheduler.deploy(id, { skipSteps, fromStep });
-      }
-      else if (action === 'cancel') scheduler.cancel(id);
+        const ref = typeof body?.ref === 'string' && body.ref.trim() ? body.ref.trim() : null;
+        scheduler.deploy(id, { skipSteps, fromStep, ref });
+      } else if (action === 'pause') {
+        const body = await readBody(req);
+        const result = await scheduler.setPaused(id, Boolean(body?.paused), body?.reason || '');
+        return json(res, 200, result);
+      } else if (action === 'cancel') scheduler.cancel(id);
       else await scheduler.rollback(id, String((await readBody(req)).release ?? ''));
       return json(res, 202, { ok: true });
     }
@@ -390,6 +664,9 @@ export function createApp({
     }
     if (subFlag === 'pending') {
       return json(res, 200, await scheduler.pending(id));
+    }
+    if (subFlag === 'refs') {
+      return json(res, 200, await scheduler.refs(id));
     }
     if (!runId) return json(res, 200, await scheduler.detail(id));
     scheduler.project(id);
@@ -420,6 +697,11 @@ export function createApp({
       } catch {
         return send(res, 200, '', { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'no-cache' });
       }
+    }
+    if (path === '/status' && req.method === 'GET') {
+      if (!state.config.monitor?.publicStatus?.enabled) throw new HttpError(404, 'public status disabled');
+      const statusFile = files.get('/status.html');
+      return send(res, 200, statusFile.body, { 'content-type': statusFile.type, 'cache-control': 'no-cache' });
     }
     const file = files.get(path);
     if (!file || req.method !== 'GET') throw new HttpError(404, 'not found');

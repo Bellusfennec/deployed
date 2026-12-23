@@ -1,7 +1,7 @@
 import { readFile, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseEnvFile } from './config.mjs';
-import { checkoutRelease, commitInfo, commitRangeStats, currentHead, git, sshCommand, syncWorkdir, updateMirror } from './git.mjs';
+import { checkoutRelease, commitInfo, commitRangeStats, currentHead, git, resolveRemoteRef, sshCommand, syncWorkdir, updateMirror } from './git.mjs';
 import { waitHealthy } from './health.mjs';
 import { secretValues } from './redact.mjs';
 import {
@@ -62,9 +62,12 @@ export async function buildEnv(project) {
 const named = (key, name) => ({ key, name });
 
 /** The steps a run will go through, known before it starts so the page can show the whole road. */
-export function planSteps(project, kind) {
+export function planSteps(project, kind, { action = null } = {}) {
   const user = (list) => (list ?? []).map((s) => ({ key: null, name: s.name }));
   const tail = project.release.health ? [named('health', 'Health check')] : [];
+  if (kind === 'action') {
+    return [named('action', action?.label || action?.id || 'Action')];
+  }
   if (kind === 'rollback') {
     if (project.strategy === 'command') return user(project.rollbackSteps);
     return [
@@ -89,8 +92,8 @@ export function planSteps(project, kind) {
 }
 
 class Execution {
-  constructor({ run, project, store, signal, env, previousSha = null, skipSteps = [], fromStep = 0 }) {
-    Object.assign(this, { run, project, store, signal, env, previousSha });
+  constructor({ run, project, store, signal, env, previousSha = null, skipSteps = [], fromStep = 0, action = null, targetRef = null }) {
+    Object.assign(this, { run, project, store, signal, env, previousSha, action, targetRef });
     this.skipSteps = new Set((skipSteps ?? []).map(String));
     this.fromStep = Number.isInteger(fromStep) && fromStep > 0 ? fromStep : 0;
     this.cursor = 0;
@@ -240,7 +243,12 @@ class Execution {
     let id;
     await this.step(async () => {
       const mirror = store.mirrorDir(project.id);
-      const sha = await updateMirror(project, mirror);
+      let targetSha = null;
+      if (this.targetRef) {
+        targetSha = await resolveRemoteRef(project, this.targetRef);
+        this.run.log(`target ref: ${this.targetRef} (${targetSha.slice(0, 7)})`);
+      }
+      const sha = await updateMirror(project, mirror, targetSha);
       const info = await commitInfo(project, mirror, sha);
       this.run.log(`${info.sha.slice(0, 7)} ${info.subject} (${info.author})`);
       await this.setCommit(info);
@@ -286,7 +294,12 @@ class Execution {
       }
     } else {
       await this.step(async () => {
-        const sha = await syncWorkdir(project);
+        let targetSha = null;
+        if (this.targetRef) {
+          targetSha = await resolveRemoteRef(project, this.targetRef);
+          this.run.log(`target ref: ${this.targetRef} (${targetSha.slice(0, 7)})`);
+        }
+        const sha = await syncWorkdir(project, targetSha);
         const info = await commitInfo(project, join(this.base, '.git'), sha);
         this.run.log(`${info.sha.slice(0, 7)} ${info.subject} (${info.author})`);
         await this.setCommit(info);
@@ -357,20 +370,40 @@ class Execution {
     this.base = this.project.workdir;
     for (const step of this.project.rollbackSteps) await this.userStep(step);
   }
+
+  async runAction() {
+    const { project, action, run } = this;
+    if (!action) throw new StepFailure('no action specified');
+    let baseDir = project.workdir;
+    if (project.strategy === 'releases') {
+      const cur = await currentRelease(project);
+      baseDir = cur || project.release.dir;
+    }
+    this.base = baseDir;
+    this.env.DEPLOY_ACTION = action.id;
+    await this.step(async () => {
+      run.log(`$ ${action.run}`);
+      await this.command(action.run, {
+        cwd: action.cwd ? resolve(baseDir, action.cwd) : baseDir,
+        timeoutSec: action.timeoutSec ?? 300,
+      });
+    });
+  }
 }
 
 const METHODS = {
   deploy: { releases: 'deployReleases', command: 'deployCommand' },
   rollback: { releases: 'rollbackReleases', command: 'rollbackCommand' },
+  action: { releases: 'runAction', command: 'runAction' },
 };
 
 /**
  * Carries out a planned run to its end and records the outcome on it. It never throws:
  * a failure, a cancel or a crash all end as a finished run with a note.
  */
-export async function execute({ run, project, store, signal, env, previousSha = null, skipSteps = [], fromStep = 0 }) {
-  for (const s of planSteps(project, run.data.kind)) run.addStep(s.name, s.key);
-  const x = new Execution({ run, project, store, signal, env, previousSha, skipSteps, fromStep });
+export async function execute({ run, project, store, signal, env, previousSha = null, skipSteps = [], fromStep = 0, action = null, targetRef = null }) {
+  for (const s of planSteps(project, run.data.kind, { action })) run.addStep(s.name, s.key);
+  const x = new Execution({ run, project, store, signal, env, previousSha, skipSteps, fromStep, action, targetRef });
   try {
     await run.begin();
     await x[METHODS[run.data.kind][project.strategy]]();

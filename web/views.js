@@ -902,10 +902,16 @@ export function historyTable(runs, { project, selected, onSelect, repo = null })
           h(
             'td',
             null,
-            run.sha ? shaLink(run.sha, repoCommitUrl(repo, run.sha)) : dash,
+            run.kind === 'action'
+              ? h('span', { class: 'badge-mini badge-action' }, icon('zap', 'ico-sm'), t('actionRun'))
+              : run.sha
+                ? shaLink(run.sha, repoCommitUrl(repo, run.sha))
+                : dash,
             ' ',
-            h('span', null, run.subject ?? ''),
-            h('div', { class: 'muted small' }, `${t(`kind.${run.kind}`)} · ${t(`trigger.${run.trigger}`)}`),
+            run.targetRef ? h('span', { class: 'badge-mini badge-ref' }, icon('tag', 'ico-sm'), run.targetRef) : null,
+            run.targetRef ? ' ' : null,
+            h('span', null, run.subject ?? run.actionLabel ?? ''),
+            h('div', { class: 'muted small' }, `${run.kind === 'action' ? t('actionRun') : t(`kind.${run.kind}`)} · ${t(`trigger.${run.trigger}`)}`),
           ),
           h('td', null, ms === null ? dash : duration(ms)),
           h('td', null, relativeTime(run.startedAt ?? run.createdAt)),

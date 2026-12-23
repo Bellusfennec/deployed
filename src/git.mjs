@@ -6,6 +6,87 @@ import { diagnosePathAccess, probePath } from './doctor.mjs';
 
 const run = promisify(execFile);
 const SHA = /^[0-9a-f]{40}$/u;
+const REF_RE = /^[A-Za-z0-9._/-]{1,120}$/u;
+
+/** Validates a git ref (branch, tag, or commit SHA) so it cannot be interpreted as a git option. */
+export function isValidRef(ref) {
+  if (typeof ref !== 'string') return false;
+  const trimmed = ref.trim();
+  if (!trimmed || trimmed.startsWith('-') || trimmed.includes('..') || trimmed.includes('@{')) return false;
+  return REF_RE.test(trimmed);
+}
+
+/** Resolves a tag, branch, or full SHA on the remote to a 40-char commit SHA. */
+export async function resolveRemoteRef(project, ref) {
+  const target = String(ref ?? '').trim();
+  if (!isValidRef(target)) throw new Error(`invalid git ref "${target}"`);
+  if (SHA.test(target)) return target;
+  const out = await git(
+    project,
+    ['ls-remote', project.repo, `refs/tags/${target}`, `refs/tags/${target}^{}`, `refs/heads/${target}`, target],
+    { timeoutMs: 30_000 },
+  );
+  const rows = [];
+  for (const line of out.split(/\r?\n/u)) {
+    const [sha, name] = line.trim().split(/\s+/u);
+    if (SHA.test(sha ?? '') && name) rows.push({ sha, name });
+  }
+  const peeled = rows.find((r) => r.name === `refs/tags/${target}^{}`);
+  if (peeled) return peeled.sha;
+  const exactTag = rows.find((r) => r.name === `refs/tags/${target}`);
+  if (exactTag) return exactTag.sha;
+  const exactBranch = rows.find((r) => r.name === `refs/heads/${target}`);
+  if (exactBranch) return exactBranch.sha;
+  if (rows.length > 0) return rows[0].sha;
+  throw new Error(`ref "${target}" not found in ${project.repo}`);
+}
+
+/** Lists remote tags, branches, and recent local commits for targeted deploy picker. */
+export async function listRefs(project, { mirrorDir = null } = {}) {
+  const tags = [];
+  const branches = [];
+  try {
+    const out = await git(project, ['ls-remote', '--tags', '--heads', '--refs', project.repo], { timeoutMs: 15_000 });
+    for (const line of out.split(/\r?\n/u)) {
+      const [sha, name] = line.trim().split(/\s+/u);
+      if (!SHA.test(sha ?? '') || !name) continue;
+      if (name.startsWith('refs/tags/')) {
+        tags.push({ name: name.slice('refs/tags/'.length), sha });
+      } else if (name.startsWith('refs/heads/')) {
+        branches.push({ name: name.slice('refs/heads/'.length), sha });
+      }
+    }
+    tags.sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true, sensitivity: 'base' }));
+    branches.sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    /* still return local commits if available */
+  }
+  const commits = [];
+  try {
+    const gitDir =
+      project.strategy === 'command' && project.workdir && (await exists(join(project.workdir, '.git')))
+        ? join(project.workdir, '.git')
+        : mirrorDir && (await exists(join(mirrorDir, 'HEAD')))
+          ? mirrorDir
+          : null;
+    if (gitDir) {
+      const logOut = await git(
+        project,
+        ['--git-dir', gitDir, 'log', '-n', '20', '--format=%H%x1f%h%x1f%aN%x1f%aI%x1f%s'],
+        { timeoutMs: 10_000 },
+      );
+      for (const line of logOut.split(/\r?\n/u)) {
+        const parts = line.split('\u001f');
+        if (parts.length === 5) {
+          commits.push({ sha: parts[0], short: parts[1], author: parts[2], date: parts[3], subject: parts[4] });
+        }
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return { tags: tags.slice(0, 30), branches: branches.slice(0, 30), commits };
+}
 
 /** The ssh command that uses the project's deploy key; steps get it too, so their own git calls work. */
 export function sshCommand(project) {
@@ -54,7 +135,7 @@ export async function remoteHead(project) {
 const exists = (path) => access(path).then(() => true, () => false);
 
 /** A bare copy of the branch on this machine; releases are cloned from it, so each fetch is small. */
-export async function updateMirror(project, mirrorDir) {
+export async function updateMirror(project, mirrorDir, targetSha = null) {
   if (!(await exists(join(mirrorDir, 'HEAD')))) {
     await git(project, ['init', '--bare', '--quiet', mirrorDir]);
     await git(project, ['--git-dir', mirrorDir, 'remote', 'add', 'origin', project.repo]);
@@ -64,6 +145,15 @@ export async function updateMirror(project, mirrorDir) {
   await git(project, ['--git-dir', mirrorDir, 'fetch', '--quiet', '--prune', 'origin', ref], {
     timeoutMs: 600_000,
   });
+  if (targetSha) {
+    try {
+      await git(project, ['--git-dir', mirrorDir, 'cat-file', '-e', `${targetSha}^{commit}`]);
+    } catch {
+      await git(project, ['--git-dir', mirrorDir, 'fetch', '--quiet', '--tags', 'origin'], { timeoutMs: 600_000 }).catch(() => {});
+      await git(project, ['--git-dir', mirrorDir, 'fetch', '--quiet', 'origin', targetSha], { timeoutMs: 600_000 }).catch(() => {});
+    }
+    return targetSha;
+  }
   return git(project, ['--git-dir', mirrorDir, 'rev-parse', `refs/heads/${project.branch}`]);
 }
 
@@ -175,6 +265,14 @@ export async function syncWorkdir(project, sha) {
     await git(project, ['remote', 'set-url', 'origin', project.repo], { cwd: dir });
   }
   await git(project, ['fetch', '--quiet', 'origin', project.branch], { cwd: dir, timeoutMs: 600_000 });
+  if (sha) {
+    try {
+      await git(project, ['cat-file', '-e', `${sha}^{commit}`], { cwd: dir });
+    } catch {
+      await git(project, ['fetch', '--quiet', '--tags', 'origin'], { cwd: dir, timeoutMs: 600_000 }).catch(() => {});
+      await git(project, ['fetch', '--quiet', 'origin', sha], { cwd: dir, timeoutMs: 600_000 }).catch(() => {});
+    }
+  }
   const target = sha ?? (await git(project, ['rev-parse', 'FETCH_HEAD'], { cwd: dir }));
   await git(project, ['checkout', '--quiet', '--force', '-B', project.branch, target], { cwd: dir });
   if (project.submodules) {

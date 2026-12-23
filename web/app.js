@@ -192,6 +192,12 @@ function openCommandPalette() {
       ? [{ cat: t('goToTab'), label: t('tabMonitor'), ico: 'activity', run: () => { location.hash = `#/p/${pid}/monitor`; } }]
       : []),
     { cat: t('goToTab'), label: t('tabUnits'), ico: 'terminal', run: () => { location.hash = `#/p/${pid}/units`; } },
+    ...(meta?.jobsCount > 0
+      ? [{ cat: t('goToTab'), label: t('tabJobs'), ico: 'clock', run: () => { location.hash = '#/jobs'; } }]
+      : []),
+    ...(meta?.fleetEnabled
+      ? [{ cat: t('goToTab'), label: t('tabFleet'), ico: 'server', run: () => { location.hash = '#/fleet'; } }]
+      : []),
     ...(meta?.allowConfigEdit
       ? [{ cat: t('goToTab'), label: t('tabSettings'), ico: 'sliders', run: () => { location.hash = '#/settings'; } }]
       : []),
@@ -209,6 +215,26 @@ function openCommandPalette() {
         showToast(t('deployStarted'), 'ok');
       },
     },
+    {
+      cat: t('actionRun'),
+      label: `${t('deployRef')} (${pid})`,
+      ico: 'tag',
+      run: () => openDeployRefModal(pid),
+    },
+    ...(meta?.projects?.find((x) => x.id === pid)?.hasEnvFile
+      ? [{ cat: t('actionRun'), label: `${t('envEditor')} (${pid})`, ico: 'key', run: () => openEnvEditorModal(pid) }]
+      : []),
+    ...((meta?.projects?.find((x) => x.id === pid)?.actions ?? []).map((a) => ({
+      cat: t('actions'),
+      label: `${a.label} (${pid})`,
+      needsConfirm: Boolean(a.confirm),
+      confirmLabel: `${a.label}? Enter`,
+      ico: 'zap',
+      run: async () => {
+        await api(`projects/${pid}/actions/${encodeURIComponent(a.id)}`, { method: 'POST' });
+        showToast(t('actionStarted', a.label), 'ok');
+      },
+    }))),
     ...(currentTab === 'deploy' && view?.openDrawerAction
       ? [
           { cat: t('actionRun'), label: t('history'), ico: 'history', run: () => view.openDrawerAction('history') },
@@ -485,6 +511,8 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     h('a', { href: `#/p/${projectId}`, class: activeTab === 'deploy' ? 'active' : '' }, icon('rocket', 'ico-sm'), t('tabDeploy')),
     meta?.monitorEnabled !== false ? monTab : null,
     h('a', { href: `#/p/${projectId}/units`, class: activeTab === 'units' ? 'active' : '' }, icon('terminal', 'ico-sm'), t('tabUnits')),
+    meta?.jobsCount > 0 ? h('a', { href: '#/jobs', class: activeTab === 'jobs' ? 'active' : '' }, icon('clock', 'ico-sm'), t('tabJobs')) : null,
+    meta?.fleetEnabled ? h('a', { href: '#/fleet', class: activeTab === 'fleet' ? 'active' : '' }, icon('server', 'ico-sm'), t('tabFleet')) : null,
     meta?.allowConfigEdit ? h('a', { href: '#/settings', class: activeTab === 'settings' ? 'active' : '' }, icon('sliders', 'ico-sm'), t('tabSettings')) : null,
   );
 
@@ -788,6 +816,7 @@ function deployView(projectId, routeRunId, hdr) {
   const navActions = h('div', { class: 'nav-actions' });
   const subnav = h('nav', { class: 'subnav' }, navLinks, navActions);
   const pendingSlot = h('div');
+  const actionsBarSlot = h('div', { class: 'actions-bar', hidden: true });
   const archiveSlot = h('div');
   const summarySlot = h('div');
   const pipeSlot = h('div');
@@ -861,7 +890,7 @@ function deployView(projectId, routeRunId, hdr) {
     chartsSplitter.hidden = !chartsDetails.open;
   });
 
-  const deployMain = h('div', { class: 'deploy-main' }, subnav, pendingSlot, archiveSlot, summarySlot, pipeSlot, logView.el);
+  const deployMain = h('div', { class: 'deploy-main' }, subnav, actionsBarSlot, pendingSlot, archiveSlot, summarySlot, pipeSlot, logView.el);
   grid.append(deployMain, chartsSplitter, chartsDetails);
 
   let drawerExpanded = false;
@@ -1434,6 +1463,88 @@ function deployView(projectId, routeRunId, hdr) {
               t('customDeploy'),
             )
           : null;
+      const refDeployBtn = !busy
+        ? h(
+            'button',
+            {
+              class: 'btn',
+              type: 'button',
+              title: t('deployRefTitle'),
+              onclick: () =>
+                openDeployRefModal(projectId, (ref) => {
+                  routeRunId = null;
+                  act(`projects/${projectId}/deploy`, { ref }, `${t('deployStarted')} (${ref})`);
+                }),
+            },
+            icon('tag', 'ico-sm'),
+            t('deployRef'),
+          )
+        : null;
+      const pauseBtn = p.autoDeploy
+        ? h(
+            'button',
+            {
+              class: `btn${p.autoDeployPaused ? ' is-paused' : ' ghost'}`,
+              type: 'button',
+              title: p.autoDeployPaused ? t('resumeAutoDeploy') : t('pauseAutoDeploy'),
+              onclick: async () => {
+                const next = !p.autoDeployPaused;
+                try {
+                  await api(`projects/${projectId}/pause`, { method: 'POST', body: { paused: next } });
+                  showToast(next ? t('autoDeployPaused') : t('autoDeployResumed'), next ? 'warn' : 'ok');
+                  loadProject();
+                } catch (err) {
+                  showToast(err.message, 'bad');
+                }
+              },
+            },
+            icon(p.autoDeployPaused ? 'pause' : 'play', 'ico-sm'),
+            p.autoDeployPaused ? t('pausedBadge') : t('pauseAutoDeploy'),
+          )
+        : null;
+      const actionButtons = (p.actions ?? []).map((a) => {
+        if (a.confirm) {
+          return confirmButton({
+            label: a.label,
+            question: `${a.label}?`,
+            yes: t('confirmYes'),
+            no: t('confirmNo'),
+            key: `act-${a.id}`,
+            onConfirm: () => {
+              routeRunId = null;
+              act(`projects/${projectId}/actions/${encodeURIComponent(a.id)}`, {}, t('actionStarted', a.label));
+            },
+          });
+        }
+        return h(
+          'button',
+          {
+            class: 'btn',
+            type: 'button',
+            disabled: busy,
+            title: a.description || a.label,
+            onclick: () => {
+              routeRunId = null;
+              act(`projects/${projectId}/actions/${encodeURIComponent(a.id)}`, {}, t('actionStarted', a.label));
+            },
+          },
+          icon('zap', 'ico-sm'),
+          a.label,
+        );
+      });
+      const envBtn = p.hasEnvFile
+        ? h(
+            'button',
+            {
+              class: 'btn ghost',
+              type: 'button',
+              title: t('envEditorTitle', projectId),
+              onclick: () => openEnvEditorModal(projectId),
+            },
+            icon('key', 'ico-sm'),
+            t('envEditor'),
+          )
+        : null;
       const cancelBtn = busy
         ? h('button', { class: 'btn danger', type: 'button', onclick: () => act(`projects/${projectId}/cancel`, undefined, t('deployCancelled')) }, icon('square', 'ico-sm'), t('cancel'))
         : null;
@@ -1551,7 +1662,19 @@ function deployView(projectId, routeRunId, hdr) {
             icon(notifyOn ? 'bell' : 'bellOff', 'ico-sm'),
           )
         : null;
-      navActions.replaceChildren(...[deployBtn, customDeployBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn, notifyBtn].filter(Boolean));
+      navActions.replaceChildren(
+        ...[deployBtn, refDeployBtn, customDeployBtn, pauseBtn, envBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn, notifyBtn].filter(Boolean),
+      );
+      if (actionButtons.length > 0) {
+        actionsBarSlot.hidden = false;
+        actionsBarSlot.replaceChildren(
+          h('span', { class: 'actions-bar-label' }, icon('zap', 'ico-sm'), t('actions')),
+          ...actionButtons,
+        );
+      } else {
+        actionsBarSlot.hidden = true;
+        actionsBarSlot.replaceChildren();
+      }
       openDrawerRef.history = openHistoryDrawer;
       openDrawerRef.daemon = openDaemonDrawer;
       updatePermBanner(shownRun, p);
@@ -1623,6 +1746,7 @@ function monitorView(projectId, hdr) {
   if (!['uptime', 'latency'].includes(stripMode)) stripMode = 'uptime';
   let vitalMode = storeGet('deployed.monVitalMode') || 'bars';
   if (!['bars', 'line'].includes(vitalMode)) vitalMode = 'bars';
+  let showDeploys = storeGet('deployed.monShowDeploys') !== '0';
   let incScope = 'range';
   let incFilter = 'all';
   let incLimit = 10;
@@ -1659,8 +1783,24 @@ function monitorView(projectId, hdr) {
   const rngBox = h('div', { class: 'rng' });
   const stripBox = h('div', { class: 'rng' });
   const vitalBox = h('div', { class: 'rng' });
+  const deployToggleBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: `btn ghost${showDeploys ? ' is-on' : ''}`,
+      title: t('deployMarkersTip'),
+      onclick: () => {
+        showDeploys = !showDeploys;
+        storeSet('deployed.monShowDeploys', showDeploys ? '1' : '0');
+        deployToggleBtn.classList.toggle('is-on', showDeploys);
+        redraw({ stale: consecutiveFailures > 0 });
+      },
+    },
+    icon('gitCommit', 'ico-sm'),
+    t('deployMarkers'),
+  );
   const recheckBtn = h('button', { type: 'button', class: 'btn' }, icon('refresh', 'ico-sm'), t('recheck').replace(/^↻\s*/u, ''));
-  const ctrl = h('div', { class: 'mon-ctrl' }, rngBox, stripBox, vitalBox, recheckBtn);
+  const ctrl = h('div', { class: 'mon-ctrl' }, rngBox, stripBox, vitalBox, deployToggleBtn, recheckBtn);
   const body = h('div', { class: 'mon' });
   const root = h('main', null, ctrl, body);
 
@@ -1670,6 +1810,8 @@ function monitorView(projectId, hdr) {
         projectId,
         stripMode,
         vitalMode,
+        showDeploys,
+        publicStatusEnabled: Boolean(meta?.publicStatusEnabled),
         animateReveal,
         stale,
         incScope,
@@ -2052,9 +2194,10 @@ function unitsView(projectId, hdr, initialTarget = null) {
     icon('externalLink', 'ico-sm'),
   );
   const statusEl = h('span', { class: 'svc-chip' });
+  const liveBtn = h('button', { type: 'button', class: 'btn ghost' }, icon('radio', 'ico-sm'), t('liveLogs'));
   const controlsEl = h('span', { class: 'nav-actions' });
   const msgEl = h('div', { class: 'toast-error', hidden: true });
-  const bar = h('div', { class: 'subnav' }, switcherSlot, openTabLink, statusEl, controlsEl);
+  const bar = h('div', { class: 'subnav' }, switcherSlot, openTabLink, statusEl, liveBtn, controlsEl);
   let logExpanded = false;
   const logView = new LogView({
     logRules: meta?.ui?.logRules,
@@ -2071,10 +2214,73 @@ function unitsView(projectId, hdr, initialTarget = null) {
   let items = [];
   let selected = null;
   let timer = null;
+  let liveEs = null;
+  let liveMode = false;
+  let liveBuf = [];
   let consecutiveFailures = 0;
   let destroyed = false;
   const pillButtons = [];
   const unitDots = new Map();
+
+  function stopLiveStream() {
+    if (liveEs) {
+      liveEs.close();
+      liveEs = null;
+    }
+    liveBtn.classList.remove('is-live');
+    liveBtn.replaceChildren(icon('radio', 'ico-sm'), t('liveLogs'));
+  }
+
+  function startLiveStream() {
+    stopLiveStream();
+    if (!selected || destroyed) return;
+    clearTimeout(timer);
+    liveBuf = [];
+    logView.setText('');
+    const url =
+      selected.kind === 'unit'
+        ? `api/units/${encodeURIComponent(selected.id)}/stream?project=${encodeURIComponent(projectId)}&lines=150`
+        : `api/logs/${encodeURIComponent(selected.id)}/stream?project=${encodeURIComponent(projectId)}`;
+    liveEs = new EventSource(url, { withCredentials: true });
+    liveBtn.classList.add('is-live');
+    liveBtn.replaceChildren(icon('radio', 'ico-sm'), t('liveLogsStop'));
+    hdr.setConnState('online');
+    liveEs.addEventListener('line', (e) => {
+      try {
+        const d = JSON.parse(e.data);
+        liveBuf.push(d.text ?? '');
+        if (liveBuf.length > 2000) liveBuf.splice(0, liveBuf.length - 2000);
+        logView.setText(liveBuf.join('\n'));
+      } catch {
+        /* ignore */
+      }
+    });
+    liveEs.addEventListener('log', (e) => {
+      try {
+        const d = JSON.parse(e.data);
+        const lines = String(d.text ?? '').split(/\r?\n/u);
+        if (lines.length && lines[lines.length - 1] === '') lines.pop();
+        liveBuf.push(...lines);
+        if (liveBuf.length > 2000) liveBuf.splice(0, liveBuf.length - 2000);
+        logView.setText(liveBuf.join('\n'));
+      } catch {
+        /* ignore */
+      }
+    });
+    liveEs.addEventListener('error', () => {
+      if (!liveMode || destroyed) return;
+      hdr.setConnState('reconnecting');
+    });
+  }
+
+  liveBtn.addEventListener('click', () => {
+    liveMode = !liveMode;
+    if (liveMode) startLiveStream();
+    else {
+      stopLiveStream();
+      refreshContent();
+    }
+  });
 
   function statusDotCls(st) {
     if (!st || st.error) return 'muted';
@@ -2177,7 +2383,10 @@ function unitsView(projectId, hdr, initialTarget = null) {
         openTabLink.hidden = false;
         if (location.hash !== hashUrl) history.replaceState(null, '', hashUrl);
         renderControls();
-        if (fetchNow) refreshContent();
+        if (fetchNow) {
+          if (liveMode) startLiveStream();
+          else refreshContent();
+        }
       };
 
       if (items.length <= 8) {
@@ -2241,6 +2450,7 @@ function unitsView(projectId, hdr, initialTarget = null) {
     destroy() {
       destroyed = true;
       clearTimeout(timer);
+      stopLiveStream();
       logView.destroy();
     },
   };
@@ -2326,7 +2536,7 @@ function settingsView(hdr) {
   const jsonTabBtn = h('button', { type: 'button', onclick: () => switchMode('json') }, icon('code', 'ico-sm'), t('tabJson'));
   const segTabs = h('div', { class: 'seg-tabs' }, formTabBtn, jsonTabBtn);
 
-  const subTabBtns = ['server', 'monitor', 'projects'].map((key) =>
+  const subTabBtns = ['server', 'monitor', 'projects', 'jobs', 'fleet'].map((key) =>
     h(
       'button',
       {
@@ -2334,12 +2544,33 @@ function settingsView(hdr) {
         class: key === formTab ? 'active' : '',
         onclick: () => {
           formTab = key;
-          subTabBtns.forEach((b, idx) => b.classList.toggle('active', ['server', 'monitor', 'projects'][idx] === formTab));
+          subTabBtns.forEach((b, idx) => b.classList.toggle('active', ['server', 'monitor', 'projects', 'jobs', 'fleet'][idx] === formTab));
           syncFormTabVisibility();
         },
       },
-      icon(key === 'server' ? 'server' : key === 'monitor' ? 'activity' : 'box', 'ico-sm'),
-      t(key === 'server' ? 'settingsTabServer' : key === 'monitor' ? 'settingsTabMonitor' : 'settingsTabProjects'),
+      icon(
+        key === 'server'
+          ? 'server'
+          : key === 'monitor'
+            ? 'activity'
+            : key === 'jobs'
+              ? 'clock'
+              : key === 'fleet'
+                ? 'globe'
+                : 'box',
+        'ico-sm',
+      ),
+      t(
+        key === 'server'
+          ? 'settingsTabServer'
+          : key === 'monitor'
+            ? 'settingsTabMonitor'
+            : key === 'jobs'
+              ? 'settingsTabJobs'
+              : key === 'fleet'
+                ? 'settingsTabFleet'
+                : 'settingsTabProjects',
+      ),
     ),
   );
   const formSubTabs = h('div', { class: 'seg-tabs settings-subtabs' }, ...subTabBtns);
@@ -2413,10 +2644,14 @@ function settingsView(hdr) {
   let serverCardEl = null;
   let monitorCardEl = null;
   let projectsWrapEl = null;
+  let jobsCardEl = null;
+  let fleetCardEl = null;
   function syncFormTabVisibility() {
     if (serverCardEl) serverCardEl.hidden = formTab !== 'server';
     if (monitorCardEl) monitorCardEl.hidden = formTab !== 'monitor';
     if (projectsWrapEl) projectsWrapEl.hidden = formTab !== 'projects';
+    if (jobsCardEl) jobsCardEl.hidden = formTab !== 'jobs';
+    if (fleetCardEl) fleetCardEl.hidden = formTab !== 'fleet';
   }
 
   const doctorBody = h('div', { class: 'doctor-body' });
@@ -3067,6 +3302,62 @@ function settingsView(hdr) {
       subSection(t('logRulesSection'), (ui.logRules || []).length, rulesBox),
     );
 
+    const pubStatusObj =
+      mon.publicStatus && typeof mon.publicStatus === 'object'
+        ? mon.publicStatus
+        : mon.publicStatus === true
+          ? { enabled: true }
+          : { enabled: false };
+    mon.publicStatus = pubStatusObj;
+    const pubStatusBox = h(
+      'div',
+      { class: 'form-grid' },
+      h(
+        'div',
+        { class: 'form-row span-2' },
+        h(
+          'label',
+          { class: 'form-check' },
+          h('input', {
+            type: 'checkbox',
+            checked: pubStatusObj.enabled === true,
+            onchange: (e) => {
+              pubStatusObj.enabled = e.target.checked;
+            },
+          }),
+          t('publicStatusEnabled'),
+        ),
+      ),
+      h(
+        'div',
+        { class: 'form-row' },
+        h('label', null, t('publicStatusTitle')),
+        h('input', {
+          type: 'text',
+          value: pubStatusObj.title || '',
+          placeholder: ui.title || 'Status',
+          oninput: (e) => {
+            if (e.target.value.trim()) pubStatusObj.title = e.target.value.trim();
+            else delete pubStatusObj.title;
+          },
+        }),
+      ),
+      h(
+        'div',
+        { class: 'form-row' },
+        h('label', null, t('publicStatusDesc')),
+        h('input', {
+          type: 'text',
+          value: pubStatusObj.description || '',
+          placeholder: 'Service status & uptime',
+          oninput: (e) => {
+            if (e.target.value.trim()) pubStatusObj.description = e.target.value.trim();
+            else delete pubStatusObj.description;
+          },
+        }),
+      ),
+    );
+
     const monitorCard = h(
       'section',
       { class: 'form-card' },
@@ -3087,6 +3378,7 @@ function settingsView(hdr) {
       subSection(t('monHostSection'), monHost.enabled !== false ? 1 : 0, hostBox),
       subSection(t('monExternalSection'), monExt.enabled !== false ? 1 : 0, extBox),
       subSection(t('monLanTargetsSection'), (mon.lanTargets || []).length, lanBox),
+      subSection(t('publicStatusSection'), pubStatusObj.enabled ? 1 : 0, pubStatusBox),
       subSection(t('globalUnitsSection'), (mon.units || []).length, gUnitsBox),
       subSection(t('globalLogsSection'), Object.keys(mon.logs || {}).length, gLogsBox),
     );
@@ -3366,11 +3658,41 @@ function settingsView(hdr) {
           { class: 'prefs-row' },
           h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.autoDeploy !== false, onchange: (e) => { p.autoDeploy = e.target.checked; } }), t('projAutoDeploy')),
           h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.submodules === true, onchange: (e) => { p.submodules = e.target.checked; } }), t('submodulesLabel')),
+          h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.allowEnvEdit !== false, onchange: (e) => { p.allowEnvEdit = e.target.checked; } }), t('allowEnvEditLabel')),
         ),
         preBox,
         stepsBox,
         postBox,
         rbBox,
+        (() => {
+          const actionsBox = h('div', { class: 'form-sub-body' });
+          const drawActions = () => {
+            const list = (p.actions = Array.isArray(p.actions) ? p.actions : []);
+            actionsBox.replaceChildren(
+              ...list.map((a, aIdx) =>
+                h(
+                  'div',
+                  { class: 'kv-row' },
+                  h('input', { type: 'text', value: a.id || '', placeholder: t('actionId'), oninput: (e) => { a.id = e.target.value.trim(); } }),
+                  h('input', { type: 'text', value: a.label || '', placeholder: t('actionLabel'), oninput: (e) => { a.label = e.target.value; } }),
+                  h('input', { type: 'text', value: a.run || '', placeholder: t('actionCmd'), oninput: (e) => { a.run = e.target.value; } }),
+                  h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: a.confirm === true, onchange: (e) => { a.confirm = e.target.checked; } }), t('actionConfirm')),
+                  h('button', { type: 'button', class: 'btn ghost icon-only', onclick: () => { list.splice(aIdx, 1); drawActions(); } }, icon('trash', 'ico-sm')),
+                ),
+              ),
+              h('button', {
+                type: 'button',
+                class: 'btn ghost',
+                onclick: () => {
+                  list.push({ id: `act-${list.length + 1}`, label: 'Action', run: '', confirm: false });
+                  drawActions();
+                },
+              }, icon('plus', 'ico-sm'), t('addAction')),
+            );
+          };
+          drawActions();
+          return subSection(t('actionsSection'), (p.actions || []).length, actionsBox);
+        })(),
         subSection(t('envSection'), Object.keys(p.env || {}).length, envBox),
         subSection(t('unitsSection'), (p.units || []).length, pUnitsBox),
         subSection(t('logsSection'), Object.keys(p.logs || {}).length, pLogsBox),
@@ -3411,10 +3733,110 @@ function settingsView(hdr) {
       t('addProject').replace(/^\+\s*/u, ''),
     );
 
+    const jobsList = (rawCfg.jobs = Array.isArray(rawCfg.jobs) ? rawCfg.jobs : []);
+    const jobsBody = h('div', { class: 'form-sub-body' });
+    const drawJobsForm = () => {
+      jobsBody.replaceChildren(
+        ...jobsList.map((j, jIdx) =>
+          h(
+            'div',
+            { class: 'form-card' },
+            h(
+              'h3',
+              null,
+              h('span', { class: 'k-ico' }, icon('clock', 'ico-sm'), j.name || j.id || `job-${jIdx + 1}`),
+              h('button', { type: 'button', class: 'btn ghost danger-hover', onclick: () => { jobsList.splice(jIdx, 1); drawJobsForm(); } }, icon('trash', 'ico-sm'), t('remove')),
+            ),
+            h(
+              'div',
+              { class: 'form-grid' },
+              h('div', { class: 'form-row' }, h('label', null, 'id'), h('input', { type: 'text', value: j.id || '', oninput: (e) => { j.id = e.target.value.trim(); } })),
+              h('div', { class: 'form-row' }, h('label', null, t('actionLabel')), h('input', { type: 'text', value: j.name || '', oninput: (e) => { j.name = e.target.value; } })),
+              h('div', { class: 'form-row' }, h('label', null, t('jobSchedule')), h('input', { type: 'text', value: j.schedule || '0 3 * * *', placeholder: '0 3 * * * / @hourly', oninput: (e) => { j.schedule = e.target.value; } })),
+              h('div', { class: 'form-row span-2' }, h('label', null, t('actionCmd')), h('input', { type: 'text', value: j.run || '', placeholder: './scripts/backup.sh', oninput: (e) => { j.run = e.target.value; } })),
+              h('div', { class: 'form-row' }, h('label', null, t('jobCwd')), h('input', { type: 'text', value: j.cwd || '', oninput: (e) => { if (e.target.value.trim()) j.cwd = e.target.value.trim(); else delete j.cwd; } })),
+              h('div', { class: 'form-row' }, h('label', null, t('jobProject')), h('input', { type: 'text', value: j.project || '', placeholder: rawCfg.projects?.[0]?.id || '', oninput: (e) => { if (e.target.value.trim()) j.project = e.target.value.trim(); else delete j.project; } })),
+              h('div', { class: 'form-row' }, h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: j.enabled !== false, onchange: (e) => { j.enabled = e.target.checked; } }), t('jobEnabled'))),
+            ),
+          ),
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn',
+            onclick: () => {
+              jobsList.push({ id: `job-${jobsList.length + 1}`, name: 'New Job', schedule: '0 3 * * *', run: 'echo ok', enabled: true });
+              drawJobsForm();
+            },
+          },
+          icon('plus', 'ico-sm'),
+          t('addJob'),
+        ),
+      );
+    };
+    drawJobsForm();
+    jobsCardEl = h('div', { class: 'settings-box' }, jobsBody);
+
+    const fleetObj = (rawCfg.fleet = rawCfg.fleet && typeof rawCfg.fleet === 'object' ? rawCfg.fleet : { pollSeconds: 30, nodes: [] });
+    fleetObj.nodes = Array.isArray(fleetObj.nodes) ? fleetObj.nodes : [];
+    const fleetNodesBody = h('div', { class: 'form-sub-body' });
+    const drawFleetNodes = () => {
+      fleetNodesBody.replaceChildren(
+        ...fleetObj.nodes.map((n, nIdx) =>
+          h(
+            'div',
+            { class: 'form-card' },
+            h(
+              'h3',
+              null,
+              h('span', { class: 'k-ico' }, icon('server', 'ico-sm'), n.name || n.id || `node-${nIdx + 1}`),
+              h('button', { type: 'button', class: 'btn ghost danger-hover', onclick: () => { fleetObj.nodes.splice(nIdx, 1); drawFleetNodes(); } }, icon('trash', 'ico-sm'), t('remove')),
+            ),
+            h(
+              'div',
+              { class: 'form-grid' },
+              h('div', { class: 'form-row' }, h('label', null, 'id'), h('input', { type: 'text', value: n.id || '', oninput: (e) => { n.id = e.target.value.trim(); } })),
+              h('div', { class: 'form-row' }, h('label', null, t('actionLabel')), h('input', { type: 'text', value: n.name || '', oninput: (e) => { n.name = e.target.value; } })),
+              h('div', { class: 'form-row span-2' }, h('label', null, t('nodeUrl')), h('input', { type: 'text', value: n.url || '', placeholder: 'https://deploy-eu.example.com', oninput: (e) => { n.url = e.target.value.trim(); } })),
+              h('div', { class: 'form-row' }, h('label', null, t('nodeToken')), h('input', { type: 'password', value: n.token || '', oninput: (e) => { if (e.target.value.trim()) n.token = e.target.value.trim(); else delete n.token; } })),
+              h('div', { class: 'form-row' }, h('label', null, t('nodeTags')), h('input', { type: 'text', value: Array.isArray(n.tags) ? n.tags.join(', ') : '', placeholder: 'prod, eu', oninput: (e) => { n.tags = e.target.value.split(',').map((s) => s.trim()).filter(Boolean); } })),
+            ),
+          ),
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn',
+            onclick: () => {
+              fleetObj.nodes.push({ id: `node-${fleetObj.nodes.length + 1}`, name: 'Server', url: 'http://127.0.0.1:6767', tags: [] });
+              drawFleetNodes();
+            },
+          },
+          icon('plus', 'ico-sm'),
+          t('addNode'),
+        ),
+      );
+    };
+    drawFleetNodes();
+    fleetCardEl = h(
+      'section',
+      { class: 'form-card' },
+      h('h3', null, h('span', { class: 'k-ico' }, icon('globe', 'ico-sm'), t('settingsTabFleet'))),
+      h(
+        'div',
+        { class: 'form-grid' },
+        h('div', { class: 'form-row' }, h('label', null, t('fleetApiToken')), h('input', { type: 'password', value: fleetObj.apiToken || '', oninput: (e) => { if (e.target.value.trim()) fleetObj.apiToken = e.target.value.trim(); else delete fleetObj.apiToken; } })),
+        h('div', { class: 'form-row' }, h('label', null, t('fleetPollSec')), h('input', { type: 'number', min: '10', value: String(fleetObj.pollSeconds ?? 30), oninput: (e) => { fleetObj.pollSeconds = Math.max(10, Number(e.target.value) || 30); } })),
+      ),
+      fleetNodesBody,
+    );
+
     serverCardEl = serverCard;
     monitorCardEl = monitorCard;
     projectsWrapEl = h('div', { class: 'settings-box' }, ...projCards, addProjBtn);
-    formBody.replaceChildren(serverCard, monitorCard, projectsWrapEl);
+    formBody.replaceChildren(serverCard, monitorCard, projectsWrapEl, jobsCardEl, fleetCardEl);
     syncFormTabVisibility();
   }
 
@@ -3522,6 +3944,595 @@ let bootCountdown = null;
 let bootFailures = 0;
 let bootStage = null;
 
+function openDeployRefModal(projectId, onDeploy = null) {
+  const existing = document.querySelector('.modal-backdrop.ref-modal');
+  if (existing) existing.remove();
+  const backdrop = h('div', { class: 'modal-backdrop ref-modal' });
+  const close = () => backdrop.remove();
+  const input = h('input', { type: 'text', class: 'ref-input', placeholder: t('deployRefSearch') });
+  const listEl = h('div', { class: 'ref-list' }, h('p', { class: 'muted small' }, '…'));
+
+  const triggerRef = async (ref) => {
+    const clean = String(ref || '').trim();
+    if (!clean) return;
+    close();
+    if (onDeploy) {
+      onDeploy(clean);
+      return;
+    }
+    try {
+      await api(`projects/${encodeURIComponent(projectId)}/deploy`, { method: 'POST', body: { ref: clean } });
+      showToast(`${t('deployStarted')} (${clean})`, 'ok');
+    } catch (err) {
+      showToast(err.message, 'bad');
+    }
+  };
+
+  let refsData = { tags: [], branches: [], commits: [] };
+  const renderList = () => {
+    const q = input.value.trim().toLowerCase();
+    const nodes = [];
+    const customBtn = input.value.trim()
+      ? h(
+          'button',
+          { type: 'button', class: 'ref-row ref-custom', onclick: () => triggerRef(input.value.trim()) },
+          icon('play', 'ico-sm'),
+          `${t('deployRefCustom')}: `,
+          h('strong', { class: 'mono' }, input.value.trim()),
+        )
+      : null;
+    if (customBtn) nodes.push(customBtn);
+
+    const addGroup = (title, items, fmtRow) => {
+      const filtered = q ? items.filter((it) => JSON.stringify(it).toLowerCase().includes(q)) : items;
+      if (!filtered.length) return;
+      nodes.push(h('div', { class: 'ref-cat' }, title));
+      for (const it of filtered) nodes.push(fmtRow(it));
+    };
+
+    addGroup(t('deployRefTags'), refsData.tags, (tg) =>
+      h(
+        'button',
+        { type: 'button', class: 'ref-row', onclick: () => triggerRef(tg.name) },
+        icon('tag', 'ico-sm'),
+        h('span', { class: 'mono' }, tg.name),
+        h('span', { class: 'muted mono small' }, tg.sha.slice(0, 7)),
+      ),
+    );
+    addGroup(t('deployRefBranches'), refsData.branches, (br) =>
+      h(
+        'button',
+        { type: 'button', class: 'ref-row', onclick: () => triggerRef(br.name) },
+        icon('gitBranch', 'ico-sm'),
+        h('span', { class: 'mono' }, br.name),
+        h('span', { class: 'muted mono small' }, br.sha.slice(0, 7)),
+      ),
+    );
+    addGroup(t('deployRefCommits'), refsData.commits, (c) =>
+      h(
+        'button',
+        { type: 'button', class: 'ref-row', onclick: () => triggerRef(c.sha) },
+        icon('gitCommit', 'ico-sm'),
+        h('span', { class: 'mono' }, c.short),
+        h('span', { class: 'ref-subj' }, c.subject),
+      ),
+    );
+    if (!nodes.length) nodes.push(h('p', { class: 'muted small' }, t('deployRefEmpty')));
+    listEl.replaceChildren(...nodes);
+  };
+
+  input.addEventListener('input', renderList);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'Enter' && input.value.trim()) triggerRef(input.value.trim());
+  });
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) close();
+  });
+
+  const modal = h(
+    'div',
+    { class: 'modal-card' },
+    h(
+      'div',
+      { class: 'modal-head' },
+      h('span', { class: 'k-ico' }, icon('tag', 'ico-sm'), t('deployRefTitle')),
+      h('button', { type: 'button', class: 'btn ghost icon-only', onclick: close }, icon('x', 'ico-sm')),
+    ),
+    input,
+    listEl,
+  );
+  backdrop.append(modal);
+  document.body.append(backdrop);
+  input.focus();
+
+  api(`projects/${encodeURIComponent(projectId)}/refs`)
+    .then((d) => {
+      refsData = { tags: d.tags || [], branches: d.branches || [], commits: d.commits || [] };
+      renderList();
+    })
+    .catch((err) => {
+      listEl.replaceChildren(h('p', { class: 'toast-error' }, err.message));
+    });
+}
+
+function openEnvEditorModal(projectId) {
+  const existing = document.querySelector('.modal-backdrop.env-modal');
+  if (existing) existing.remove();
+  const backdrop = h('div', { class: 'modal-backdrop env-modal' });
+  const onEsc = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  const close = () => {
+    document.removeEventListener('keydown', onEsc);
+    backdrop.remove();
+  };
+  document.addEventListener('keydown', onEsc);
+  let mode = 'table';
+  let entries = [];
+  let rawText = '';
+  let canRestart = false;
+  let primaryUnit = null;
+  let exists = true;
+
+  const bodyEl = h('div', { class: 'env-body' }, h('p', { class: 'muted small' }, '…'));
+  const noteEl = h('div', { class: 'muted small' });
+  const unitLabelEl = h('span', { class: 'muted mono small' });
+  const modeBox = h('div', { class: 'seg-tabs mini' });
+  const saveBtn = h('button', { type: 'button', class: 'btn' }, icon('save', 'ico-sm'), t('envSave'));
+  const saveRestartBtn = h('button', { type: 'button', class: 'btn primary', hidden: true }, icon('rotateCcw', 'ico-sm'), t('envSaveRestart'));
+  const rawArea = h('textarea', { class: 'env-raw mono', spellcheck: 'false' });
+
+  const renderMode = () => {
+    modeBox.replaceChildren(
+      ...[['table', t('envTableMode')], ['raw', t('envRawMode')]].map(([k, lbl]) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            class: mode === k ? 'active' : '',
+            onclick: () => {
+              if (k === mode) return;
+              if (mode === 'table' && k === 'raw') {
+                rawText = entries.filter((e) => e.key.trim()).map((e) => `${e.key.trim()}=${e.value}`).join('\n');
+                rawArea.value = rawText;
+              } else if (mode === 'raw' && k === 'table') {
+                rawText = rawArea.value;
+                entries = rawText
+                  .split(/\r?\n/u)
+                  .map((l) => l.trim())
+                  .filter((l) => l && !l.startsWith('#') && l.includes('='))
+                  .map((l) => {
+                    const idx = l.indexOf('=');
+                    const key = l.slice(0, idx).trim();
+                    const value = l.slice(idx + 1).trim();
+                    return { key, value, sensitive: /secret|token|passw|credential|private|api[_-]?key|auth|_key$|^key$/iu.test(key), revealed: false };
+                  });
+              }
+              mode = k;
+              renderMode();
+            },
+          },
+          lbl,
+        ),
+      ),
+    );
+    if (mode === 'raw') {
+      rawArea.value = rawText;
+      bodyEl.replaceChildren(rawArea);
+    } else {
+      const table = h('div', { class: 'env-table' });
+      entries.forEach((entry, idx) => {
+        const keyIn = h('input', {
+          type: 'text',
+          class: 'mono',
+          value: entry.key,
+          placeholder: t('envKeyPlaceholder'),
+          oninput: () => {
+            entry.key = keyIn.value;
+          },
+        });
+        const valIn = h('input', {
+          type: entry.sensitive && !entry.revealed ? 'password' : 'text',
+          class: 'mono',
+          value: entry.value,
+          placeholder: t('envValPlaceholder'),
+          oninput: () => {
+            entry.value = valIn.value;
+          },
+        });
+        const eyeBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn ghost icon-only',
+            title: entry.revealed ? t('envHide') : t('envReveal'),
+            onclick: () => {
+              entry.revealed = !entry.revealed;
+              valIn.type = entry.revealed ? 'text' : 'password';
+              eyeBtn.replaceChildren(icon(entry.revealed ? 'eyeOff' : 'eye', 'ico-sm'));
+            },
+          },
+          icon(entry.revealed ? 'eyeOff' : 'eye', 'ico-sm'),
+        );
+        const delBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn ghost icon-only',
+            title: t('envRemoveRow'),
+            onclick: () => {
+              entries.splice(idx, 1);
+              renderMode();
+            },
+          },
+          icon('trash', 'ico-sm'),
+        );
+        table.append(h('div', { class: 'env-row' }, keyIn, valIn, eyeBtn, delBtn));
+      });
+      const addBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn ghost',
+          onclick: () => {
+            entries.push({ key: '', value: '', sensitive: false, revealed: true });
+            renderMode();
+          },
+        },
+        icon('plus', 'ico-sm'),
+        t('envAddRow'),
+      );
+      bodyEl.replaceChildren(table, addBtn);
+    }
+  };
+
+  const doSave = async (restart) => {
+    saveBtn.disabled = true;
+    saveRestartBtn.disabled = true;
+    try {
+      const payload = mode === 'raw' ? { raw: rawArea.value, restart } : { entries: entries.map(({ key, value }) => ({ key, value })), restart };
+      const res = await api(`projects/${encodeURIComponent(projectId)}/env`, { method: 'PUT', body: payload });
+      if (restart && res.restarted) showToast(t('envSavedRestarted'), 'ok');
+      else if (restart && res.restartError) showToast(t('envRestartFailed', res.restartError), 'warn');
+      else showToast(t('envSaved'), 'ok');
+      close();
+    } catch (err) {
+      showToast(err.message, 'bad');
+    } finally {
+      saveBtn.disabled = false;
+      saveRestartBtn.disabled = false;
+    }
+  };
+
+  saveBtn.addEventListener('click', () => doSave(false));
+  saveRestartBtn.addEventListener('click', () => doSave(true));
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) close();
+  });
+
+  const modal = h(
+    'div',
+    { class: 'modal-card modal-wide' },
+    h(
+      'div',
+      { class: 'modal-head' },
+      h('span', { class: 'k-ico' }, icon('key', 'ico-sm'), t('envEditorTitle', projectId)),
+      h('div', { class: 'k-ico' }, modeBox, h('button', { type: 'button', class: 'btn ghost icon-only', onclick: close }, icon('x', 'ico-sm'))),
+    ),
+    noteEl,
+    bodyEl,
+    h('div', { class: 'modal-foot' }, unitLabelEl, h('div', { class: 'k-ico' }, saveBtn, saveRestartBtn)),
+  );
+  backdrop.append(modal);
+  document.body.append(backdrop);
+
+  api(`projects/${encodeURIComponent(projectId)}/env`)
+    .then((doc) => {
+      rawText = doc.raw || '';
+      entries = (doc.entries || []).map((e) => ({ ...e, revealed: !e.sensitive }));
+      canRestart = Boolean(doc.canRestart);
+      primaryUnit = doc.primaryUnit || null;
+      exists = doc.exists !== false;
+      unitLabelEl.textContent = primaryUnit || '';
+      saveRestartBtn.hidden = !canRestart;
+      noteEl.textContent = exists ? doc.path || '' : t('envMissingFile');
+      renderMode();
+    })
+    .catch((err) => {
+      bodyEl.replaceChildren(h('p', { class: 'toast-error' }, t('envLoadFailed', err.message)));
+    });
+}
+
+function jobsView(hdr) {
+  const listEl = h('div', { class: 'jobs-grid' });
+  const detailTitle = h('div', { class: 'jobs-detail-title' });
+  const runsEl = h('div', { class: 'jobs-runs' });
+  const logView = new LogView({
+    logRules: meta?.ui?.logRules,
+    foldLines: meta?.ui?.foldLines,
+    foldShow: meta?.ui?.foldShow,
+  });
+  const detailEl = h('section', { class: 'jobs-detail', hidden: true }, detailTitle, runsEl, logView.el);
+  const root = h('main', { class: 'jobs-main' }, listEl, detailEl);
+
+  let jobs = [];
+  let selectedJobId = null;
+  let selectedRunId = null;
+  let runEs = null;
+  let timer = null;
+  let destroyed = false;
+
+  function closeRunStream() {
+    if (runEs) {
+      runEs.close();
+      runEs = null;
+    }
+  }
+
+  function attachJobRun(jobId, runId) {
+    closeRunStream();
+    selectedRunId = runId;
+    const lines = [];
+    logView.setText('');
+    runEs = new EventSource(`api/jobs/${encodeURIComponent(jobId)}/runs/${encodeURIComponent(runId)}/stream`, { withCredentials: true });
+    runEs.addEventListener('log', (e) => {
+      try {
+        const d = JSON.parse(e.data);
+        lines.push(d.text ?? '');
+        logView.setText(lines.join(''));
+      } catch {
+        /* ignore */
+      }
+    });
+    runEs.addEventListener('end', () => closeRunStream());
+  }
+
+  async function openJob(jobId) {
+    selectedJobId = jobId;
+    renderJobs();
+    try {
+      const d = await api(`jobs/${encodeURIComponent(jobId)}`);
+      detailEl.hidden = false;
+      detailTitle.replaceChildren(
+        h('strong', null, d.name),
+        h('span', { class: 'badge-mini mono' }, d.schedule),
+        d.nextRunAt ? h('span', { class: 'muted small' }, `${t('jobNextRun')}: ${fmtDateTime(d.nextRunAt)}`) : null,
+      );
+      if (!d.runs?.length) {
+        runsEl.replaceChildren(h('span', { class: 'muted small' }, t('jobNoRuns')));
+        logView.setText('');
+        return;
+      }
+      runsEl.replaceChildren(
+        ...d.runs.slice(0, 12).map((r) => {
+          const btn = h(
+            'button',
+            {
+              type: 'button',
+              class: `unit-pill${r.id === selectedRunId ? ' active' : ''}`,
+              onclick: () => {
+                runsEl.querySelectorAll('.unit-pill').forEach((b) => b.classList.remove('active'));
+                btn.classList.add('active');
+                attachJobRun(jobId, r.id);
+              },
+            },
+            h('i', { class: `dot ${r.status === 'success' ? 'ok' : r.status === 'failed' ? 'bad' : r.status === 'running' ? 'warn pulse' : 'muted'}` }),
+            new Date(r.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          );
+          return btn;
+        }),
+      );
+      const targetRun = d.runs.find((r) => r.id === selectedRunId) || d.runs[0];
+      attachJobRun(jobId, targetRun.id);
+    } catch (err) {
+      showToast(err.message, 'bad');
+    }
+  }
+
+  function renderJobs() {
+    if (!jobs.length) {
+      listEl.replaceChildren(
+        h('div', { class: 'empty-card' }, h('strong', null, t('jobsEmpty')), h('p', { class: 'muted small' }, t('jobsHint'))),
+      );
+      return;
+    }
+    listEl.replaceChildren(
+      ...jobs.map((j) => {
+        const dotCls = j.running ? 'warn pulse' : j.lastRun?.status === 'success' ? 'ok' : j.lastRun?.status === 'failed' ? 'bad' : 'muted';
+        const btn = j.running
+          ? h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn danger',
+                onclick: async (e) => {
+                  e.stopPropagation();
+                  await api(`jobs/${encodeURIComponent(j.id)}/cancel`, { method: 'POST' });
+                  load();
+                },
+              },
+              icon('square', 'ico-sm'),
+              t('jobCancel'),
+            )
+          : h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn primary',
+                onclick: async (e) => {
+                  e.stopPropagation();
+                  try {
+                    const res = await api(`jobs/${encodeURIComponent(j.id)}/run`, { method: 'POST' });
+                    showToast(t('jobStarted', j.name), 'ok');
+                    selectedRunId = res.runId;
+                    await load();
+                    await openJob(j.id);
+                  } catch (err) {
+                    showToast(err.message, 'bad');
+                  }
+                },
+              },
+              icon('play', 'ico-sm'),
+              t('jobRunNow'),
+            );
+        return h(
+          'div',
+          { class: `job-card${selectedJobId === j.id ? ' selected' : ''}`, onclick: () => openJob(j.id) },
+          h(
+            'div',
+            { class: 'job-card-head' },
+            h('span', { class: 'k-ico' }, h('i', { class: `dot ${dotCls}` }), h('strong', null, j.name)),
+            h('span', { class: 'badge-mini mono' }, j.schedule),
+          ),
+          h('div', { class: 'job-cmd mono muted small' }, j.run),
+          h(
+            'div',
+            { class: 'job-card-foot' },
+            h('span', { class: 'muted small' }, j.enabled ? `${t('jobNextRun')}: ${j.nextRunAt ? fmtDateTime(j.nextRunAt) : '—'}` : t('jobDisabled')),
+            btn,
+          ),
+        );
+      }),
+    );
+  }
+
+  async function load() {
+    if (destroyed) return;
+    try {
+      jobs = await api('jobs');
+      hdr.setConnState('online');
+      renderJobs();
+      if (!selectedJobId && jobs.length > 0) openJob(jobs[0].id);
+    } catch (err) {
+      if (err instanceof AuthError) return route();
+      hdr.setConnState('reconnecting');
+    }
+    if (!destroyed) timer = setTimeout(load, 5000);
+  }
+
+  load();
+  return {
+    el: root,
+    destroy() {
+      destroyed = true;
+      clearTimeout(timer);
+      closeRunStream();
+      logView.destroy();
+    },
+  };
+}
+
+function fleetView(hdr) {
+  const kpiEl = h('div', { class: 'fleet-kpis' });
+  const gridEl = h('div', { class: 'fleet-grid' });
+  const refreshBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn',
+      onclick: async () => {
+        refreshBtn.disabled = true;
+        try {
+          const data = await api('fleet/refresh', { method: 'POST' });
+          render(data);
+        } catch (err) {
+          showToast(err.message, 'bad');
+        } finally {
+          refreshBtn.disabled = false;
+        }
+      },
+    },
+    icon('refresh', 'ico-sm'),
+    t('fleetRefresh'),
+  );
+  const topBar = h('div', { class: 'mon-ctrl' }, h('strong', { class: 'k-ico' }, icon('server', 'ico-sm'), t('fleetTitle')), refreshBtn);
+  const root = h('main', null, topBar, kpiEl, gridEl);
+
+  let timer = null;
+  let destroyed = false;
+
+  function render(snap) {
+    const tot = snap?.totals || { nodes: 0, online: 0, offline: 0, degraded: 0, projects: 0 };
+    kpiEl.replaceChildren(
+      h('div', { class: 'vcard' }, h('div', { class: 'k' }, t('fleetNodes')), h('div', { class: 'v' }, String(tot.nodes))),
+      h('div', { class: 'vcard' }, h('div', { class: 'k' }, t('fleetOnline')), h('div', { class: 'v ok' }, String(tot.online))),
+      h('div', { class: 'vcard' }, h('div', { class: 'k' }, t('fleetDegraded')), h('div', { class: `v ${tot.degraded ? 'warn' : ''}` }, String(tot.degraded))),
+      h('div', { class: 'vcard' }, h('div', { class: 'k' }, t('fleetOffline')), h('div', { class: `v ${tot.offline ? 'bad' : ''}` }, String(tot.offline))),
+    );
+    const nodes = snap?.nodes || [];
+    if (!nodes.length) {
+      gridEl.replaceChildren(h('div', { class: 'empty-card' }, h('strong', null, t('fleetEmpty')), h('p', { class: 'muted small' }, t('fleetHint'))));
+      return;
+    }
+    gridEl.replaceChildren(
+      ...nodes.map((n) => {
+        const dotCls = n.status === 'ok' ? 'ok' : n.status === 'warn' ? 'warn' : n.status === 'bad' || n.status === 'offline' ? 'bad' : 'muted';
+        const hInfo = n.host || {};
+        const projChips = (n.projects || []).map((p) => {
+          const pCls = p.busy === 'running' ? 'warn pulse' : p.lastStatus === 'failed' ? 'bad' : p.lastStatus === 'success' ? 'ok' : 'muted';
+          return h(
+            'span',
+            { class: 'badge-mini mono' },
+            h('i', { class: `dot ${pCls}` }),
+            p.name || p.id,
+            p.deployedSha ? ` · ${p.deployedSha}` : '',
+            p.autoDeployPaused ? ` (${t('pausedBadge')})` : '',
+          );
+        });
+        return h(
+          'section',
+          { class: `fleet-card status-${n.status}` },
+          h(
+            'div',
+            { class: 'fleet-card-head' },
+            h('span', { class: 'k-ico' }, h('i', { class: `dot ${dotCls}` }), h('strong', null, n.name || n.id)),
+            n.local
+              ? h('span', { class: 'badge-mini' }, t('fleetLocal'))
+              : n.url
+                ? h('a', { class: 'btn ghost', href: n.url, target: '_blank', rel: 'noopener noreferrer' }, t('fleetOpenNode'), ' ', icon('externalLink', 'ico-sm'))
+                : null,
+          ),
+          n.tags?.length ? h('div', { class: 'fleet-tags' }, ...n.tags.map((tg) => h('span', { class: 'badge-mini' }, tg))) : null,
+          n.error
+            ? h('div', { class: 'toast-error' }, `${t('fleetUnreachable')}: ${n.error}`)
+            : h(
+                'div',
+                { class: 'fleet-metrics mono small' },
+                h('span', null, `CPU ${hInfo.cpu != null ? `${hInfo.cpu}%` : '—'}`),
+                h('span', null, `RAM ${hInfo.ram_pct != null ? `${hInfo.ram_pct}%` : '—'}`),
+                h('span', null, `Disk ${hInfo.disk_pct != null ? `${hInfo.disk_pct}%` : '—'}`),
+                n.ms != null && !n.local ? h('span', { class: 'muted' }, `${n.ms}ms`) : null,
+              ),
+          h('div', { class: 'fleet-projs' }, ...(projChips.length ? projChips : [h('span', { class: 'muted small' }, t('fleetNoProjects'))])),
+        );
+      }),
+    );
+  }
+
+  async function load() {
+    if (destroyed) return;
+    try {
+      const snap = await api('fleet');
+      hdr.setConnState('online');
+      render(snap);
+    } catch (err) {
+      if (err instanceof AuthError) return route();
+      hdr.setConnState('reconnecting');
+    }
+    if (!destroyed) timer = setTimeout(load, 15_000);
+  }
+
+  load();
+  return {
+    el: root,
+    destroy() {
+      destroyed = true;
+      clearTimeout(timer);
+    },
+  };
+}
+
 function handleBootFailure() {
   bootFailures += 1;
   const delay = backoffMs(bootFailures);
@@ -3603,6 +4614,10 @@ async function route() {
 
   if (hash === '/settings') {
     tab = 'settings';
+  } else if (hash === '/jobs') {
+    tab = 'jobs';
+  } else if (hash === '/fleet') {
+    tab = 'fleet';
   } else {
     const m = /^\/p\/([a-z0-9-]+)(?:\/(monitor|units|logs)(?:\/([^/]+))?|\/r\/([0-9a-f-]+)(?:\/s\/(\d+))?)?$/u.exec(hash);
     if (m) {
@@ -3625,6 +4640,8 @@ async function route() {
   const hdr = buildHeader({ projectId, activeTab: tab, signedIn: session.signedIn });
   if (tab === 'monitor') view = monitorView(projectId, hdr);
   else if (tab === 'units') view = unitsView(projectId, hdr, unitsTarget);
+  else if (tab === 'jobs') view = jobsView(hdr);
+  else if (tab === 'fleet') view = fleetView(hdr);
   else if (tab === 'settings') view = settingsView(hdr);
   else if (runId && stepIdx !== null) view = stepLogView(projectId, runId, stepIdx, hdr);
   else view = deployView(projectId, runId, hdr);

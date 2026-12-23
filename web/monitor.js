@@ -12,11 +12,40 @@ const svgEl = (tag, attrs = {}, children = []) => {
   return el;
 };
 
-function sparkSvg(vals, maxVal = 100, mode = 'bars', { unit = '%', timestamps = [] } = {}) {
+function deployMarkersOverlay(deploys, t0, t1, height, projectId) {
+  if (!Array.isArray(deploys) || deploys.length === 0 || !Number.isFinite(t0) || !Number.isFinite(t1) || t1 <= t0) {
+    return [];
+  }
+  const span = t1 - t0;
+  const out = [];
+  for (const dep of deploys) {
+    if (!Number.isFinite(dep.ts) || dep.ts < t0 || dep.ts > t1) continue;
+    const x = ((dep.ts - t0) / span) * 100;
+    const cls = dep.kind === 'rollback' ? 'dm-rollback' : dep.status === 'failed' ? 'dm-fail' : 'dm-ok';
+    const tip = `${fmtTime(dep.ts)} · ${t('deployMarkerTip', dep.kind, dep.sha, dep.subject)}`;
+    const g = svgEl('g', { class: `deploy-marker ${cls}`, 'data-tip': tip }, [
+      svgEl('line', { x1: x.toFixed(2), y1: 0, x2: x.toFixed(2), y2: height }),
+      svgEl('rect', { class: 'dm-hit', x: Math.max(0, x - 1.2).toFixed(2), y: 0, width: 2.4, height }),
+      svgEl('circle', { cx: x.toFixed(2), cy: 2.4, r: 1.5 }),
+    ]);
+    if (projectId && dep.id) {
+      g.addEventListener('click', (e) => {
+        e.stopPropagation();
+        location.hash = `#/p/${projectId}/r/${dep.id}`;
+      });
+    }
+    out.push(g);
+  }
+  return out;
+}
+
+function sparkSvg(vals, maxVal = 100, mode = 'bars', { unit = '%', timestamps = [], deploys = [], projectId = null } = {}) {
   const clean = vals.map((v) => (v == null ? 0 : v));
   if (!clean.length) return svgEl('svg', { viewBox: '0 0 100 26' });
   const w = 100 / clean.length;
   const mx = Math.max(maxVal, ...clean, 1);
+  const t0 = timestamps.length ? timestamps[0] : null;
+  const t1 = timestamps.length ? timestamps[timestamps.length - 1] : null;
   const tipFor = (v, i) => {
     const tm = timestamps[i] ? `${fmtTime(timestamps[i])} · ` : '';
     return `${tm}${v}${unit}`;
@@ -61,6 +90,7 @@ function sparkSvg(vals, maxVal = 100, mode = 'bars', { unit = '%', timestamps = 
       }
       kids.push(svgEl('g', { 'data-tip': tipFor(c.v, i) }, gKids));
     }
+    kids.push(...deployMarkersOverlay(deploys, t0, t1, 26, projectId));
     return svgEl('svg', { viewBox: '0 0 100 26', preserveAspectRatio: 'none' }, kids);
   }
   const groups = [];
@@ -77,10 +107,11 @@ function sparkSvg(vals, maxVal = 100, mode = 'bars', { unit = '%', timestamps = 
     });
     groups.push(svgEl('g', { 'data-tip': tipFor(v, i) }, [rect]));
   });
+  groups.push(...deployMarkersOverlay(deploys, t0, t1, 26, projectId));
   return svgEl('svg', { viewBox: '0 0 100 26', preserveAspectRatio: 'none' }, groups);
 }
 
-function latencyStripSvg(buckets) {
+function latencyStripSvg(buckets, { deploys = [], projectId = null } = {}) {
   if (!buckets || !buckets.length) return svgEl('svg', { class: 'strip', viewBox: '0 0 100 18' });
   const okVals = buckets.filter((b) => b.bad === 0 && b.ms_avg != null).map((b) => b.ms_avg).sort((a, b) => a - b);
   const allVals = buckets.map((b) => b.ms_avg).filter((v) => v != null).sort((a, b) => a - b);
@@ -103,10 +134,11 @@ function latencyStripSvg(buckets) {
     }
     return svgEl('g', { 'data-tip': tip }, kids);
   });
+  groups.push(...deployMarkersOverlay(deploys, buckets[0].t0, buckets[buckets.length - 1].t1, 18, projectId));
   return svgEl('svg', { class: 'strip', viewBox: '0 0 100 18', preserveAspectRatio: 'none' }, groups);
 }
 
-function uptimeStripSvg(buckets) {
+function uptimeStripSvg(buckets, { deploys = [], projectId = null } = {}) {
   if (!buckets || !buckets.length) return svgEl('svg', { class: 'strip', viewBox: '0 0 100 18' });
   const w = 100 / buckets.length;
   const groups = buckets.map((b, i) => {
@@ -126,6 +158,7 @@ function uptimeStripSvg(buckets) {
     const rect = svgEl('rect', { class: cls, x: i * w + w * 0.08, y: 1, width: Math.max(0.4, w * 0.84), height: 16, rx: 0.6 });
     return svgEl('g', { 'data-tip': tip }, [rect]);
   });
+  groups.push(...deployMarkersOverlay(deploys, buckets[0].t0, buckets[buckets.length - 1].t1, 18, projectId));
   return svgEl('svg', { class: 'strip', viewBox: '0 0 100 18', preserveAspectRatio: 'none' }, groups);
 }
 
@@ -242,6 +275,8 @@ export function renderMonitor(
     projectId = null,
     stripMode = 'uptime',
     vitalMode = 'bars',
+    showDeploys = true,
+    publicStatusEnabled = false,
     animateReveal = false,
     stale = false,
     incScope = 'range',
@@ -261,6 +296,27 @@ export function renderMonitor(
   const appChain = d.chains?.app || [];
   const lastApp = appChain[appChain.length - 1];
   const pubUp = lastApp?.uptime != null ? `uptime ${lastApp.uptime}% · ` : '';
+  const deploys = showDeploys ? (d.deploys || []) : [];
+
+  const statusLink = publicStatusEnabled
+    ? h('a', { class: 'btn ghost', href: 'status', target: '_blank', rel: 'noopener noreferrer' }, icon('globe', 'ico-sm'), t('publicStatus'))
+    : null;
+  const badgeBtn = publicStatusEnabled && projectId
+    ? h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn ghost',
+          onclick: () => {
+            const url = `${location.origin}${location.pathname.replace(/\/+$/u, '')}/api/badge/${encodeURIComponent(projectId)}.svg`;
+            const md = `![${projectId} status](${url})`;
+            navigator.clipboard?.writeText(md).then(() => showToast(t('badgeCopied'), 'ok')).catch(() => {});
+          },
+        },
+        icon('shieldCheck', 'ico-sm'),
+        t('copyBadge'),
+      )
+    : null;
 
   const reportBtn = h(
     'button',
@@ -286,7 +342,7 @@ export function renderMonitor(
       'div',
       { class: 'diag-top' },
       h('div', { class: 'diag-title' }, h('i', { class: `dot ${lvl}${lvl === 'bad' ? ' pulse' : ''}` }), diag.title || '—'),
-      h('div', { class: 'diag-sub k-ico' }, `${pubUp}${d.interval}s · ${d.samples} ${t('samplesPts')}`, reportBtn),
+      h('div', { class: 'diag-sub k-ico' }, `${pubUp}${d.interval}s · ${d.samples} ${t('samplesPts')}`, statusLink, badgeBtn, reportBtn),
     ),
     h(
       'div',
@@ -309,7 +365,7 @@ export function renderMonitor(
     { class: 'vcard' },
     h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon('cpu', 'ico-sm'), 'CPU'), h('span', null, host.cores ? `${host.cores} ${t('cores')}` : '')),
     h('div', { class: 'v' }, cpuVal != null ? `${cpuVal}%` : '–', host.load != null ? h('small', null, `load ${host.load}`) : null),
-    sparkSvg(hs.map((x) => x.cpu), 100, vitalMode, { timestamps: hs.map((x) => x.t ?? x.ts) }),
+    sparkSvg(hs.map((x) => x.cpu), 100, vitalMode, { timestamps: hs.map((x) => x.t ?? x.ts), deploys, projectId }),
   );
   const ramCard = h(
     'div',
@@ -321,7 +377,7 @@ export function renderMonitor(
       host.ram_pct != null ? `${host.ram_pct}%` : '–',
       host.ram_used_gb != null ? h('small', null, `${host.ram_used_gb}/${host.ram_total_gb} GB`) : null,
     ),
-    sparkSvg(hs.map((x) => x.ram), 100, vitalMode, { timestamps: hs.map((x) => x.t ?? x.ts) }),
+    sparkSvg(hs.map((x) => x.ram), 100, vitalMode, { timestamps: hs.map((x) => x.t ?? x.ts), deploys, projectId }),
   );
   const diskCls = clsPct(host.disk_pct);
   const barFill = h('i', { class: diskCls });
@@ -376,7 +432,9 @@ export function renderMonitor(
             h('div', { class: 'chk-name', title: c.target }, h('i', { class: `dot ${cls}` }), nameContent, targetNode),
             h('div', { class: 'chk-det', title: c.detail }, h('b', { class: cls }, c.detail), c.ms != null ? ` · ${c.ms}ms` : ''),
             h('div', { class: `chk-up ${upCls}` }, c.uptime != null ? `${c.uptime}%` : '–'),
-            stripMode === 'latency' ? latencyStripSvg(d.series?.[c.id]) : uptimeStripSvg(d.series?.[c.id]),
+            stripMode === 'latency'
+              ? latencyStripSvg(d.series?.[c.id], { deploys, projectId })
+              : uptimeStripSvg(d.series?.[c.id], { deploys, projectId }),
           );
         }),
       );

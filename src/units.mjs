@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process';
-import { openSync, readSync, statSync, closeSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { closeSync, openSync, readSync, statSync, watch } from 'node:fs';
 import { promisify } from 'node:util';
 import { systemctlShow } from './monitor.mjs';
 
@@ -115,4 +115,114 @@ export function readLogFile(filePath, maxBytes = 512 * 1024) {
       }
     }
   }
+}
+
+/** Stream live journalctl -f output for a systemd unit. Returns { close() }. */
+export function streamUnitJournal(unit, { lines = 100, timezone = 'local', onLine, onError, onClose } = {}) {
+  const n = Math.min(Math.max(1, Number(lines) || 100), 1000);
+  const env = { ...process.env };
+  if (timezone && timezone !== 'local') env.TZ = timezone;
+  let closed = false;
+  let child = null;
+  const makeSplitter = () => {
+    let rest = '';
+    return (chunk) => {
+      const parts = (rest + chunk.toString('utf8')).split(/\r?\n/u);
+      rest = parts.pop() ?? '';
+      for (const line of parts) onLine?.(line);
+    };
+  };
+  try {
+    child = spawn('journalctl', ['-u', unit, '-f', '-n', String(n), '--no-pager'], {
+      env,
+      windowsHide: true,
+    });
+    const outSplit = makeSplitter();
+    const errSplit = makeSplitter();
+    child.stdout?.on('data', outSplit);
+    child.stderr?.on('data', errSplit);
+    child.on('error', (err) => {
+      if (!closed) onError?.(err.message || 'journalctl unavailable');
+    });
+    child.on('close', (code) => {
+      if (!closed) onClose?.(code);
+    });
+  } catch (err) {
+    onError?.(err.message || 'journalctl unavailable');
+  }
+  return {
+    close() {
+      closed = true;
+      if (child && !child.killed) {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+  };
+}
+
+/** Stream appended chunks from a whitelisted log file (handles truncation/rotation). Returns { close() }. */
+export function streamLogFile(filePath, { initialBytes = 64 * 1024, onChunk, onError } = {}) {
+  let offset = 0;
+  let closed = false;
+  let watcher = null;
+  let timer = null;
+
+  const readNew = () => {
+    if (closed) return;
+    let fd;
+    try {
+      const size = statSync(filePath).size;
+      if (size < offset) offset = 0; // truncated / rotated
+      if (size === offset) return;
+      const toRead = Math.min(size - offset, 256 * 1024);
+      fd = openSync(filePath, 'r');
+      const buf = Buffer.alloc(toRead);
+      readSync(fd, buf, 0, toRead, offset);
+      offset += toRead;
+      onChunk?.(buf.toString('utf8'));
+    } catch (err) {
+      if (offset === 0) onError?.(`cannot read file: ${err.code || err.message}`);
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  };
+
+  try {
+    const size = statSync(filePath).size;
+    offset = Math.max(0, size - initialBytes);
+    readNew();
+  } catch (err) {
+    onError?.(`cannot read file: ${err.code || err.message}`);
+  }
+
+  try {
+    watcher = watch(filePath, () => readNew());
+    watcher.on('error', () => {});
+  } catch {
+    /* rely on polling fallback */
+  }
+  timer = setInterval(readNew, 1000);
+  timer.unref?.();
+
+  return {
+    close() {
+      closed = true;
+      clearInterval(timer);
+      try {
+        watcher?.close();
+      } catch {
+        /* ignore */
+      }
+    },
+  };
 }

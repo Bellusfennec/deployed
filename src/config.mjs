@@ -1,5 +1,6 @@
 import { chmod, chown, copyFile, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
+import { validateCron } from './cron.mjs';
 
 export const ID = /^[a-z0-9][a-z0-9-]{0,39}$/u;
 export const UNIT_NAME = /^[A-Za-z0-9@._:][A-Za-z0-9@._:-]*$/u;
@@ -390,6 +391,173 @@ function normalizeGlobalMonitor(raw, problems, abs) {
     },
     units: normalizeUnits(mon.units, 'monitor.units', problems),
     logs: normalizeLogs(mon.logs, 'monitor.logs', problems, abs),
+    publicStatus: normalizePublicStatus(mon.publicStatus, problems),
+  };
+}
+
+function normalizePublicStatus(raw, problems) {
+  if (raw === undefined || raw === null || raw === false) {
+    return { enabled: false, title: null, description: '', projects: null };
+  }
+  if (raw === true) {
+    return { enabled: true, title: null, description: '', projects: null };
+  }
+  if (!isObject(raw)) {
+    problems.push('monitor.publicStatus: boolean or object');
+    return { enabled: false, title: null, description: '', projects: null };
+  }
+  let projects = null;
+  if (raw.projects !== undefined && raw.projects !== null) {
+    if (!Array.isArray(raw.projects) || raw.projects.some((p) => !isText(p))) {
+      problems.push('monitor.publicStatus.projects: array of project ids');
+    } else {
+      projects = raw.projects.map((p) => p.trim());
+    }
+  }
+  return {
+    enabled: raw.enabled !== false,
+    title: isText(raw.title) ? raw.title.trim() : null,
+    description: typeof raw.description === 'string' ? raw.description.trim() : '',
+    projects,
+  };
+}
+
+function normalizeActions(raw, where, problems) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    problems.push(`${where}: must be an array`);
+    return [];
+  }
+  const seen = new Set();
+  const out = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const a = raw[i];
+    const at = `${where}[${i}]`;
+    if (!isObject(a) || !ID.test(a.id ?? '') || !isText(a.run)) {
+      problems.push(`${at}: requires valid "id" and "run"`);
+      continue;
+    }
+    if (seen.has(a.id)) {
+      problems.push(`${at}.id: duplicate action id "${a.id}"`);
+      continue;
+    }
+    seen.add(a.id);
+    const timeoutSec = a.timeoutSec ?? 300;
+    if (!Number.isFinite(timeoutSec) || timeoutSec < 1) {
+      problems.push(`${at}.timeoutSec: positive number`);
+    }
+    out.push({
+      id: a.id,
+      label: isText(a.label) ? a.label.trim() : a.id,
+      run: a.run,
+      cwd: isText(a.cwd) ? a.cwd : undefined,
+      timeoutSec: Number.isFinite(timeoutSec) && timeoutSec >= 1 ? timeoutSec : 300,
+      confirm: a.confirm === true,
+      description: typeof a.description === 'string' ? a.description.trim() : '',
+    });
+  }
+  return out;
+}
+
+function normalizeJobs(raw, problems) {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    problems.push('jobs: must be an array');
+    return [];
+  }
+  const seen = new Set();
+  const out = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const j = raw[i];
+    const at = `jobs[${i}]`;
+    if (!isObject(j) || !ID.test(j.id ?? '') || !isText(j.run) || !isText(j.schedule)) {
+      problems.push(`${at}: requires valid "id", "schedule" and "run"`);
+      continue;
+    }
+    if (seen.has(j.id)) {
+      problems.push(`${at}.id: duplicate job id "${j.id}"`);
+      continue;
+    }
+    seen.add(j.id);
+    const cronErr = validateCron(j.schedule);
+    if (cronErr) {
+      problems.push(`${at}.schedule: ${cronErr}`);
+      continue;
+    }
+    const timeoutSec = j.timeoutSec ?? 600;
+    if (!Number.isFinite(timeoutSec) || timeoutSec < 1) problems.push(`${at}.timeoutSec: positive number`);
+    const keepRuns = j.keepRuns ?? 30;
+    if (!Number.isInteger(keepRuns) || keepRuns < 1) problems.push(`${at}.keepRuns: 1 or more`);
+    out.push({
+      id: j.id,
+      name: isText(j.name) ? j.name.trim() : j.id,
+      schedule: j.schedule.trim(),
+      run: j.run,
+      cwd: isText(j.cwd) ? j.cwd : undefined,
+      project: isText(j.project) ? j.project.trim() : null,
+      timeoutSec: Number.isFinite(timeoutSec) && timeoutSec >= 1 ? timeoutSec : 600,
+      enabled: j.enabled !== false,
+      env: envMap(j.env, `${at}.env`, problems),
+      keepRuns: Number.isInteger(keepRuns) && keepRuns >= 1 ? keepRuns : 30,
+    });
+  }
+  return out;
+}
+
+function normalizeFleet(raw, problems) {
+  if (raw === undefined || raw === null) {
+    return {
+      apiToken: process.env.DEPLOYED_FLEET_TOKEN || null,
+      pollSeconds: 30,
+      nodes: [],
+    };
+  }
+  if (!isObject(raw)) {
+    problems.push('fleet: must be an object');
+    return { apiToken: process.env.DEPLOYED_FLEET_TOKEN || null, pollSeconds: 30, nodes: [] };
+  }
+  const pollSeconds = raw.pollSeconds ?? 30;
+  if (!Number.isFinite(pollSeconds) || pollSeconds < 10) problems.push('fleet.pollSeconds: 10 or more');
+  const seen = new Set();
+  const nodes = [];
+  if (raw.nodes !== undefined) {
+    if (!Array.isArray(raw.nodes)) {
+      problems.push('fleet.nodes: must be an array');
+    } else {
+      for (let i = 0; i < raw.nodes.length; i += 1) {
+        const n = raw.nodes[i];
+        const at = `fleet.nodes[${i}]`;
+        if (!isObject(n) || !ID.test(n.id ?? '') || !isText(n.url)) {
+          problems.push(`${at}: requires valid "id" and "url"`);
+          continue;
+        }
+        if (seen.has(n.id)) {
+          problems.push(`${at}.id: duplicate node id "${n.id}"`);
+          continue;
+        }
+        seen.add(n.id);
+        const url = n.url.trim().replace(/\/+$/u, '');
+        if (!/^https?:\/\//iu.test(url)) {
+          problems.push(`${at}.url: must start with http:// or https://`);
+          continue;
+        }
+        const tags = Array.isArray(n.tags)
+          ? n.tags.filter((t) => isText(t)).map((t) => t.trim())
+          : [];
+        nodes.push({
+          id: n.id,
+          name: isText(n.name) ? n.name.trim() : n.id,
+          url,
+          token: isText(n.token) ? n.token.trim() : null,
+          tags,
+        });
+      }
+    }
+  }
+  return {
+    apiToken: process.env.DEPLOYED_FLEET_TOKEN || (isText(raw.apiToken) ? raw.apiToken.trim() : null),
+    pollSeconds: Number.isFinite(pollSeconds) && pollSeconds >= 10 ? pollSeconds : 30,
+    nodes,
   };
 }
 
@@ -435,6 +603,8 @@ function project(raw, i, problems, abs) {
     submodules: raw.submodules === true,
     env: envMap(raw.env, `${at}.env`, problems),
     envFile: isText(raw.envFile) ? raw.envFile : undefined,
+    allowEnvEdit: raw.allowEnvEdit !== false,
+    actions: normalizeActions(raw.actions, `${at}.actions`, problems),
     preDeploy: stepList(raw.preDeploy, `${at}.preDeploy`, problems, { required: false }),
     steps: stepList(raw.steps, `${at}.steps`, problems, { required: true }),
     postDeploy: stepList(raw.postDeploy, `${at}.postDeploy`, problems, { required: false }),
@@ -490,6 +660,8 @@ export function normalizeConfig(raw, baseDir = process.cwd()) {
 
   const ui = normalizeUi(raw.ui, problems, abs);
   const monitor = normalizeGlobalMonitor(raw.monitor, problems, abs);
+  const jobs = normalizeJobs(raw.jobs, problems);
+  const fleet = normalizeFleet(raw.fleet, problems);
   const selfRaw = isObject(raw.selfUpdate) ? raw.selfUpdate : {};
   const selfUpdate = {
     autoReloadCode: selfRaw.autoReloadCode !== false,
@@ -514,6 +686,8 @@ export function normalizeConfig(raw, baseDir = process.cwd()) {
     auth: { enabled: !authDisabled, passwordHash: authDisabled ? null : passwordHash },
     ui,
     monitor,
+    jobs,
+    fleet,
     selfUpdate,
     concurrency,
     projects,

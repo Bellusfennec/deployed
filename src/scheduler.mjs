@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { buildEnv, execute, planSteps } from './pipeline.mjs';
-import { commitUrl, previewPending, remoteHead } from './git.mjs';
+import { commitUrl, listRefs, previewPending, remoteHead } from './git.mjs';
 import { makeRedactor } from './redact.mjs';
 import { currentRelease, exists, releaseDir } from './release-fs.mjs';
 import { Run } from './run.mjs';
@@ -131,10 +131,27 @@ export class Scheduler {
       return sha;
     }
     const known = state.deployed?.sha ?? state.baseline;
-    if (project.autoDeploy && sha !== known && sha !== state.holdSha) {
+    if (project.autoDeploy && !state.autoDeployPaused && sha !== known && sha !== state.holdSha) {
       this.#enqueue(project, { kind: 'deploy', trigger: 'poll' });
     }
     return sha;
+  }
+
+  /** Pauses or resumes automatic deploys for a project without editing the config file. */
+  async setPaused(id, paused, reason = '') {
+    this.project(id);
+    const state = await this.store.readState(id);
+    const next = Boolean(paused);
+    state.autoDeployPaused = next;
+    state.pausedAt = next ? new Date().toISOString() : null;
+    state.pausedReason = next ? String(reason ?? '').trim().slice(0, 200) : '';
+    await this.store.writeState(id, state);
+    this.bus.emit('state', { project: id });
+    return {
+      autoDeployPaused: state.autoDeployPaused,
+      pausedAt: state.pausedAt,
+      pausedReason: state.pausedReason,
+    };
   }
 
   #enqueue(project, request) {
@@ -193,6 +210,8 @@ export class Scheduler {
       kind: request.kind,
       trigger: request.trigger,
       target: request.target ?? null,
+      action: request.action ?? null,
+      targetRef: request.ref ?? null,
     });
     entry.run = run;
     if (setupError) {
@@ -209,6 +228,8 @@ export class Scheduler {
         previousSha: state.deployed?.sha ?? null,
         skipSteps: request.skipSteps ?? [],
         fromStep: request.fromStep ?? 0,
+        action: request.action ?? null,
+        targetRef: request.ref ?? null,
       });
     }
     await this.#record(project, run.data, state);
@@ -216,11 +237,19 @@ export class Scheduler {
   }
 
   async #record(project, data, before) {
+    if (data.kind === 'action') return;
     const state = await this.store.readState(project.id);
     if (data.status === 'success') {
       // A rollback says "not this one": the newest commit on the branch is not deployed again by itself.
-      if (data.kind === 'deploy') delete state.holdSha;
-      else state.holdSha = state.remote ?? before.deployed?.sha;
+      if (data.kind === 'deploy') {
+        if (data.targetRef && state.remote && data.sha && data.sha !== state.remote) {
+          state.holdSha = state.remote;
+        } else {
+          delete state.holdSha;
+        }
+      } else {
+        state.holdSha = state.remote ?? before.deployed?.sha;
+      }
       // A rollback done by the project's own command leaves no commit to name: the command chose it.
       state.deployed = {
         sha: data.sha ?? null,
@@ -237,12 +266,28 @@ export class Scheduler {
     await this.store.writeState(project.id, state);
   }
 
-  /** "Deploy now": the latest commit of the branch, whatever the hold on it. */
-  deploy(id, { skipSteps = [], fromStep = 0 } = {}) {
+  /** "Deploy now": the latest commit of the branch (or a targeted ref/tag/SHA), whatever the hold on it. */
+  deploy(id, { skipSteps = [], fromStep = 0, ref = null } = {}) {
     const project = this.project(id);
-    if (!this.#enqueue(project, { kind: 'deploy', trigger: 'manual', skipSteps, fromStep })) {
+    const targetRef = typeof ref === 'string' && ref.trim() ? ref.trim() : null;
+    if (!this.#enqueue(project, { kind: 'deploy', trigger: 'manual', skipSteps, fromStep, ref: targetRef })) {
       throw new Conflict('a deploy is already waiting');
     }
+  }
+
+  /** Run a configured one-click project action/runbook with live SSE logging. */
+  runAction(id, actionId) {
+    const project = this.project(id);
+    const action = (project.actions ?? []).find((a) => a.id === actionId);
+    if (!action) throw new NotFound(`no action "${actionId}"`);
+    this.#enqueue(project, { kind: 'action', trigger: 'manual', action });
+    return action;
+  }
+
+  /** List available tags, branches and recent commits for targeted deploys. */
+  refs(id) {
+    const project = this.project(id);
+    return listRefs(project, { mirrorDir: this.store.mirrorDir(id) });
   }
 
   /** Preview commits waiting to be deployed compared to the currently deployed SHA. */
@@ -345,6 +390,16 @@ export class Scheduler {
       branch: project.branch,
       strategy: project.strategy,
       autoDeploy: project.autoDeploy,
+      autoDeployPaused: Boolean(state.autoDeployPaused),
+      pausedAt: state.pausedAt ?? null,
+      pausedReason: state.pausedReason ?? '',
+      hasEnvFile: Boolean(project.envFile && project.allowEnvEdit !== false),
+      actions: (project.actions ?? []).map((a) => ({
+        id: a.id,
+        label: a.label,
+        confirm: Boolean(a.confirm),
+        description: a.description || '',
+      })),
       canRollback: project.strategy === 'releases' || project.rollbackSteps.length > 0,
       busy: running ? 'running' : queued ? 'queued' : 'idle',
       activeRun: running?.run?.id ?? null,
