@@ -77,12 +77,20 @@ body {
   padding: 8px 14px 10px;
 }
 
+#app:has(.mon),
+#app:has(.settings-box) {
+  overflow: hidden;
+}
+
 .sr-only {
   position: absolute;
+  top: 0;
+  left: 0;
   width: 1px;
   height: 1px;
   overflow: hidden;
   clip: rect(0 0 0 0);
+  white-space: nowrap;
 }
 
 a { color: var(--mute); text-decoration: none; }
