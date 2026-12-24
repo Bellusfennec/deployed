@@ -67,6 +67,26 @@ sudo DEPLOYED_USER=app-deploy bash /tmp/dep/scripts/install.sh
 
 This clones into `/opt/deployed`, adds the service user to `systemd-journal`, runs `deployed init`, installs `deployed.service`, and sets `/etc/deployed` ownership (`750`/`600`) so Settings edits from the web UI work out of the box.
 
+### Reinstall / Uninstall
+
+Wipe the existing `deployed` installation and run setup from scratch (project directories and nginx configs are left untouched):
+
+```sh
+sudo bash /opt/deployed/scripts/install.sh --reinstall
+# with a custom service user and no confirmation prompt:
+sudo DEPLOYED_USER=app-deploy bash /opt/deployed/scripts/install.sh --reinstall --yes
+# or from a fresh clone:
+sudo bash /tmp/dep/scripts/install.sh --reinstall
+```
+
+Remove `deployed` completely without reinstalling:
+
+```sh
+sudo bash /opt/deployed/scripts/uninstall.sh
+# also remove the non-root service user and skip confirmation:
+sudo bash /opt/deployed/scripts/uninstall.sh --remove-user --yes
+```
+
 ### Setup wizard (`deployed init`)
 
 The wizard auto-detects `git` remote, branch, deploy scripts, matching `<id>*.service` systemd units, and domain defaults from your server.

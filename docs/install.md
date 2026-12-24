@@ -20,6 +20,26 @@ sudo DEPLOYED_USER=app-deploy bash /tmp/dep/scripts/install.sh
 
 This checks Node 22+ and git, clones into `/opt/deployed`, adds the service user to `systemd-journal` (for `journalctl` in the Units tab), runs `deployed init` to create `/etc/deployed/deployed.json`, and installs and starts `deployed.service`.
 
+## Reinstall from scratch / Uninstall
+
+To wipe the existing `deployed` installation (systemd unit, `/usr/local/bin/deployed`, `/etc/sudoers.d/deployed*`, `/opt/deployed`, `/etc/deployed`, `/var/lib/deployed`) and run a clean setup from scratch (project directories and nginx configs are left untouched):
+
+```sh
+sudo bash /tmp/dep/scripts/install.sh --reinstall
+# or, if already installed:
+sudo bash /opt/deployed/scripts/install.sh --reinstall
+```
+
+You can also pass `DEPLOYED_USER=...` and `-y` / `--yes` to skip the confirmation prompt.
+
+To uninstall `deployed` completely without reinstalling:
+
+```sh
+sudo bash /opt/deployed/scripts/uninstall.sh
+# also remove the non-root service user and skip the prompt:
+sudo bash /opt/deployed/scripts/uninstall.sh --remove-user --yes
+```
+
 ## Manual install
 
 ```sh
