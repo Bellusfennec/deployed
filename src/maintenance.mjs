@@ -659,22 +659,26 @@ export async function applyMaintenanceToNginx(
     throw new Error('configPath must be an absolute path inside nginx directory');
   }
   const resolvedTarget = resolve(configPath);
-  const allowed = nginxDirs.some((d) => {
-    const absDir = resolve(d);
-    return resolvedTarget === absDir || resolvedTarget.startsWith(absDir + sep);
-  });
-  if (!allowed) {
+  const isInsideAllowed = (candidate) =>
+    nginxDirs.some((d) => {
+      const absDir = resolve(d);
+      return candidate === absDir || candidate.startsWith(absDir + sep);
+    });
+  if (!isInsideAllowed(resolvedTarget)) {
     throw new Error(`configPath must be inside ${nginxDirs.join(', ')}`);
   }
 
   const realTarget = await realpath(resolvedTarget);
+  if (!isInsideAllowed(realTarget)) {
+    throw new Error(`resolved configPath must be inside ${nginxDirs.join(', ')}`);
+  }
   const original = await readFile(realTarget, 'utf8');
   const updated = injectMaintenanceIntoNginxConfig(original, project);
   const { dir } = maintenancePaths(project);
   await ensureMaintenanceDir(dir, dataDir);
 
-  const backupPath = `${realTarget}.deployed.bak`;
-  await writeFile(backupPath, original, 'utf8').catch(() => {});
+  const backupPath = join(dir, `${project.id}.nginx.bak`);
+  await writeFile(backupPath, original, { encoding: 'utf8', mode: 0o600 }).catch(() => {});
   await writeFile(realTarget, updated, 'utf8');
 
   const execWithSudoFallback = async (cmd, args) => {

@@ -519,6 +519,9 @@ test('applyMaintenanceToNginx writes config, reloads, and rolls back if nginx -t
     });
     assert.equal(res.ok, true);
     assert.equal(res.reloaded, true);
+    assert.equal(res.backupPath, join(maintDir, 'my-app.nginx.bak'));
+    assert.equal(await readFile(res.backupPath, 'utf8'), original);
+    await assert.rejects(() => readFile(`${cfgPath}.deployed.bak`, 'utf8'));
     assert.deepEqual(okCalls, ['nginx -t', 'systemctl reload nginx']);
     const after = await readFile(cfgPath, 'utf8');
     assert.ok(after.includes('error_page 503 @maintenance_my_app;'));
