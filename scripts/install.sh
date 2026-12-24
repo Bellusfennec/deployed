@@ -26,14 +26,15 @@ if ! id "$SERVICE_USER" >/dev/null 2>&1; then
   echo "==> Creating system user $SERVICE_USER..."
   useradd --system --create-home --shell /bin/bash "$SERVICE_USER"
 fi
+SERVICE_GROUP="$(id -gn "$SERVICE_USER")"
 
 if getent group systemd-journal >/dev/null 2>&1; then
   usermod -aG systemd-journal "$SERVICE_USER" || true
 fi
 
 echo "==> Installing deployed into $INSTALL_DIR..."
-install -d -o "$SERVICE_USER" -g "$SERVICE_USER" "$INSTALL_DIR" "$DATA_DIR"
-install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 750 "$CONFIG_DIR"
+install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$INSTALL_DIR" "$DATA_DIR"
+install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 750 "$CONFIG_DIR"
 
 if [ -d "$INSTALL_DIR/.git" ]; then
   sudo -u "$SERVICE_USER" git -C "$INSTALL_DIR" pull --ff-only
@@ -47,7 +48,7 @@ if [ ! -f "$CONFIG_DIR/deployed.json" ]; then
   if [ -r /dev/tty ]; then
     echo "==> Running interactive setup wizard..."
     node "$INSTALL_DIR/bin/deployed.mjs" init --config "$CONFIG_DIR/deployed.json" </dev/tty
-    chown "$SERVICE_USER:$SERVICE_USER" "$CONFIG_DIR/deployed.json"
+    chown "$SERVICE_USER:$SERVICE_GROUP" "$CONFIG_DIR/deployed.json"
     chmod 600 "$CONFIG_DIR/deployed.json"
   else
     echo "==> No interactive TTY found; skipping wizard."
@@ -56,7 +57,12 @@ if [ ! -f "$CONFIG_DIR/deployed.json" ]; then
 fi
 
 echo "==> Installing systemd unit..."
-sed "s/User=deploy/User=$SERVICE_USER/;s/Group=deploy/Group=$SERVICE_USER/" \
+NODE_BIN="$(command -v node)"
+sed \
+  -e "s|^User=.*|User=$SERVICE_USER|" \
+  -e "s|^Group=.*|Group=$SERVICE_GROUP|" \
+  -e "s|^WorkingDirectory=.*|WorkingDirectory=$INSTALL_DIR|" \
+  -e "s|^ExecStart=.*|ExecStart=$NODE_BIN $INSTALL_DIR/bin/deployed.mjs serve --config $CONFIG_DIR/deployed.json|" \
   "$INSTALL_DIR/deploy/deployed.service" > /etc/systemd/system/deployed.service
 systemctl daemon-reload
 

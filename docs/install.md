@@ -100,7 +100,7 @@ date, or polling stops with `check failed` lines in `journalctl -u deployed`.
 ## 3. The service
 
 ```sh
-cp /opt/deployed/deploy/deployed.service /etc/systemd/system/    # change User= if it is not "deploy"
+cp /opt/deployed/deploy/deployed.service /etc/systemd/system/    # change User= if it is not "deployed"
 systemctl daemon-reload && systemctl enable --now deployed
 journalctl -u deployed -n 20
 curl -s -H 'Host: your.domain' http://127.0.0.1:6767/deploy/api/health   # {"ok":true}
