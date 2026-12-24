@@ -8,7 +8,7 @@ import { ID, readRawConfig, saveRawConfig } from './config.mjs';
 import { nextRun, validateCron } from './cron.mjs';
 import { diagnoseAll } from './doctor.mjs';
 import { readEnvDocument, saveEnvFile, serializeEnvEntries } from './env-editor.mjs';
-import { maintenancePaths, renderNginxSnippet, resolveHtmlContent } from './maintenance.mjs';
+import { applyMaintenanceToNginx, discoverNginxConfigs, maintenancePaths, renderNginxSnippet, resolveHtmlContent } from './maintenance.mjs';
 import { getDiskBreakdown } from './monitor.mjs';
 import { currentRelease } from './release-fs.mjs';
 import { Conflict, NotFound } from './scheduler.mjs';
@@ -702,7 +702,7 @@ export function createApp({
       await scheduler.setPaused(id, false);
       return json(res, 200, { ok: true, autoDeploy: enabled });
     }
-    const maintMatch = /^\/api\/projects\/([a-z0-9-]+)\/maintenance(?:\/(preview|nginx))?$/u.exec(path);
+    const maintMatch = /^\/api\/projects\/([a-z0-9-]+)\/maintenance(?:\/(preview|nginx|nginx\/apply))?$/u.exec(path);
     if (maintMatch) {
       const [, id, sub] = maintMatch;
       if (!sub && method === 'POST') {
@@ -778,11 +778,41 @@ export function createApp({
           ...(retryNum !== null && Number.isInteger(retryNum) && retryNum >= 5 && retryNum <= 3600 ? { retryAfterSec: retryNum } : {}),
         };
         const mergedProj = { ...proj, maintenance: overrideMaint };
+        const configs = await discoverNginxConfigs(mergedProj);
         return json(res, 200, {
           ok: true,
           snippet: renderNginxSnippet(mergedProj),
           paths: maintenancePaths(mergedProj),
+          configs,
         });
+      }
+      if (sub === 'nginx/apply' && method === 'POST') {
+        const proj = scheduler.project(id);
+        const body = await readBody(req);
+        const retryNum = body?.retryAfterSec !== undefined ? Number(body.retryAfterSec) : null;
+        const overrideMaint = {
+          ...(proj.maintenance ?? {}),
+          ...(typeof body?.dir === 'string' && body.dir.trim() ? { dir: body.dir.trim() } : {}),
+          ...(retryNum !== null && Number.isInteger(retryNum) && retryNum >= 5 && retryNum <= 3600 ? { retryAfterSec: retryNum } : {}),
+        };
+        const mergedProj = { ...proj, maintenance: overrideMaint };
+        let configPath = typeof body?.configPath === 'string' && body.configPath.trim() ? body.configPath.trim() : null;
+        if (!configPath) {
+          const configs = await discoverNginxConfigs(mergedProj);
+          if (configs.length === 0) {
+            throw new HttpError(400, 'No nginx site config with "location / {" found on this server');
+          }
+          configPath = configs[0].path;
+        }
+        try {
+          const result = await applyMaintenanceToNginx(mergedProj, {
+            configPath,
+            dataDir: state.config.dataDir,
+          });
+          return json(res, 200, result);
+        } catch (err) {
+          throw new HttpError(400, err.message);
+        }
       }
       throw new HttpError(405, 'method not allowed');
     }

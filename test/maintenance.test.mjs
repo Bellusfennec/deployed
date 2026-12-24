@@ -8,10 +8,13 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { ConfigError, normalizeConfig, readRawConfig } from '../src/config.mjs';
 import {
+  applyMaintenanceToNginx,
   disableMaintenance,
   enableMaintenance,
   getMaintenanceStatus,
+  injectMaintenanceIntoNginxConfig,
   maintenancePaths,
+  removeMaintenanceFromNginxConfig,
   renderDefaultMaintenanceHtml,
   renderNginxSnippet,
   resolveHtmlContent,
@@ -406,6 +409,173 @@ test('HTTP API: auto-deploy toggle syncs deployed.json, maintenance toggle, prev
     assert.equal((await rDis.json()).active, false);
   } finally {
     if (srv) await srv.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('injectMaintenanceIntoNginxConfig is idempotent, skips /deploy/, and removes cleanly', () => {
+  const original = `server {
+    listen 80;
+    server_name example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name example.com;
+
+    location /deploy/ {
+        proxy_pass http://127.0.0.1:6767;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+    }
+}
+`;
+  const project = {
+    id: 'demo-app',
+    maintenance: {
+      enabled: true,
+      dir: '/var/lib/deployed/maintenance',
+      retryAfterSec: 20,
+    },
+  };
+
+  const once = injectMaintenanceIntoNginxConfig(original, project);
+  assert.ok(once.includes('error_page 503 @maintenance_demo_app;'));
+  assert.ok(once.includes('add_header Retry-After 20 always;'));
+  assert.ok(once.includes('if (-f /var/lib/deployed/maintenance/demo-app.flag) {'));
+  // Ensure /deploy/ block was NOT touched
+  const deployBlock = once.slice(once.indexOf('location /deploy/'), once.indexOf('location / {'));
+  assert.ok(!deployBlock.includes('return 503;'));
+  // Ensure HTTP redirect block was NOT touched
+  const httpBlock = once.slice(0, once.indexOf('listen 443'));
+  assert.ok(!httpBlock.includes('error_page 503'));
+
+  // Idempotent on second run
+  const twice = injectMaintenanceIntoNginxConfig(once, project);
+  assert.equal((twice.match(/# deployed:maintenance:demo-app:start/gu) || []).length, 1);
+  assert.equal((twice.match(/# deployed:maintenance-check:demo-app:start/gu) || []).length, 1);
+
+  // Removal leaves no markers or maintenance directives
+  const removed = removeMaintenanceFromNginxConfig(twice, 'demo-app');
+  assert.ok(!removed.includes('deployed:maintenance'));
+  assert.ok(!removed.includes('error_page 503'));
+  assert.ok(!removed.includes('return 503;'));
+  assert.ok(removed.includes('location /deploy/'));
+  assert.ok(removed.includes('location / {'));
+});
+
+test('applyMaintenanceToNginx writes config, reloads, and rolls back if nginx -t fails', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'deployed-ngx-'));
+  try {
+    const cfgPath = join(dir, 'site.conf');
+    const maintDir = join(dir, 'maint');
+    const original = `server {
+    listen 80;
+    server_name app.local;
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+    }
+}
+`;
+    await writeFile(cfgPath, original, 'utf8');
+    const project = { id: 'my-app', maintenance: { enabled: true, dir: maintDir, retryAfterSec: 30 } };
+
+    // Failure case: nginx -t fails -> must restore original file
+    const failCalls = [];
+    await assert.rejects(
+      () =>
+        applyMaintenanceToNginx(project, {
+          configPath: cfgPath,
+          nginxDirs: [dir],
+          dataDir: dir,
+          runExec: async (cmd, args) => {
+            failCalls.push([cmd, ...args].join(' '));
+            if (cmd === 'nginx' && args[0] === '-t') {
+              const e = new Error('syntax error');
+              e.stderr = 'nginx: configuration file test failed';
+              throw e;
+            }
+            return { stdout: '', stderr: '' };
+          },
+        }),
+      /nginx -t failed \(changes rolled back\)/u,
+    );
+    assert.equal(await readFile(cfgPath, 'utf8'), original);
+    assert.deepEqual(failCalls, ['nginx -t']);
+
+    // Success case: nginx -t succeeds and reloads nginx
+    const okCalls = [];
+    const res = await applyMaintenanceToNginx(project, {
+      configPath: cfgPath,
+      nginxDirs: [dir],
+      dataDir: dir,
+      runExec: async (cmd, args) => {
+        okCalls.push([cmd, ...args].join(' '));
+        return { stdout: '', stderr: '' };
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.reloaded, true);
+    assert.deepEqual(okCalls, ['nginx -t', 'systemctl reload nginx']);
+    const after = await readFile(cfgPath, 'utf8');
+    assert.ok(after.includes('error_page 503 @maintenance_my_app;'));
+    assert.ok(after.includes('if (-f '));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('pipeline resolves relative step.cwd against project workdir', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'deployed-cwd-'));
+  const repoDir = join(dir, 'repo');
+  const workDir = join(dir, 'work');
+  const dataDir = join(dir, 'data');
+  try {
+    await initGitRepo(repoDir);
+    await mkdir(join(repoDir, 'sub'), { recursive: true });
+    await writeFile(join(repoDir, 'sub', 'marker.txt'), 'inside-sub\n', 'utf8');
+    await execFileAsync('git', ['add', '.'], { cwd: repoDir });
+    await execFileAsync('git', ['commit', '-m', 'add sub'], { cwd: repoDir });
+
+    const config = normalizeConfig({
+      auth: false,
+      dataDir,
+      projects: [
+        {
+          id: 'cwd-test',
+          repo: repoDir,
+          branch: 'main',
+          strategy: 'command',
+          workdir: workDir,
+          steps: [
+            {
+              name: 'check sub cwd',
+              cwd: 'sub',
+              run: 'node -e "const fs=require(\'fs\'); fs.writeFileSync(\'verified.txt\', fs.readFileSync(\'marker.txt\',\'utf8\').trim());"',
+            },
+          ],
+        },
+      ],
+    });
+    const project = config.projects[0];
+    const store = new Store(dataDir);
+    const bus = new EventEmitter();
+    const run = Run.create({ store, project, redact: (s) => s, bus, kind: 'deploy', trigger: 'manual' });
+    const res = await execute({
+      run,
+      project,
+      store,
+      signal: new AbortController().signal,
+      env: { ...process.env },
+    });
+    assert.equal(res.status, 'success', res.note);
+    const verified = await readFile(join(workDir, 'sub', 'verified.txt'), 'utf8');
+    assert.equal(verified, 'inside-sub');
+    assert.equal(run.data.steps.find((s) => s.name === 'check sub cwd')?.status, 'success');
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });

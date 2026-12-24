@@ -4699,30 +4699,103 @@ function openNginxSnippetModal(projectId, overrides = null) {
   if (overrides?.dir) qs.set('dir', overrides.dir);
   if (overrides?.retryAfterSec) qs.set('retryAfterSec', String(overrides.retryAfterSec));
   const query = qs.toString() ? `?${qs.toString()}` : '';
-  api(`projects/${encodeURIComponent(projectId)}/maintenance/nginx${query}`)
-    .then((res) => {
-      const snippet = res?.snippet || '';
-      const copyBtn = h(
-        'button',
-        {
-          type: 'button',
-          class: 'btn primary',
-          onclick: () => {
-            navigator.clipboard?.writeText(snippet).then(() => showToast(t('copied'), 'ok')).catch(() => {});
+  const loadNginxModal = () => {
+    api(`projects/${encodeURIComponent(projectId)}/maintenance/nginx${query}`)
+      .then((res) => {
+        const snippet = res?.snippet || '';
+        const configs = Array.isArray(res?.configs) ? res.configs : [];
+        const copyBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn ghost',
+            onclick: () => {
+              navigator.clipboard?.writeText(snippet).then(() => showToast(t('copied'), 'ok')).catch(() => {});
+            },
           },
-        },
-        icon('copy', 'ico-sm'),
-        t('copyLog'),
-      );
-      bodyEl.replaceChildren(
-        h('p', { class: 'muted small' }, t('maintNginxHint')),
-        h('pre', { class: 'nginx-snippet-pre mono' }, snippet),
-        h('div', { class: 'modal-foot' }, copyBtn),
-      );
-    })
-    .catch((err) => {
-      bodyEl.replaceChildren(h('div', { class: 'toast-error' }, err.message));
-    });
+          icon('copy', 'ico-sm'),
+          t('copyLog'),
+        );
+
+        const sections = [];
+        if (configs.length > 0) {
+          let selectedPath = configs[0].path;
+          const badgeEl = h('span', { class: 'badge-mini badge-ok', style: { marginLeft: '8px' } }, t('maintNginxInstalled'));
+          const applyBtn = h('button', { type: 'button', class: 'btn primary' }, icon('check', 'ico-sm'), t('maintNginxApply'));
+          const syncSelectedMeta = () => {
+            const cur = configs.find((c) => c.path === selectedPath) || configs[0];
+            badgeEl.style.display = cur?.installed ? 'inline-flex' : 'none';
+            applyBtn.lastChild.textContent = cur?.installed ? t('maintNginxUpdate') : t('maintNginxApply');
+          };
+          const formatCfg = (c) => {
+            const names = c.serverNames?.length ? `${c.serverNames.join(', ')} — ` : '';
+            return `${names}${c.path}`;
+          };
+          const pickerEl =
+            configs.length === 1
+              ? h('div', { class: 'mono small', style: { padding: '6px 0', wordBreak: 'break-all' } }, formatCfg(configs[0]))
+              : h(
+                  'select',
+                  {
+                    class: 'input',
+                    style: { width: '100%' },
+                    onchange: (e) => {
+                      selectedPath = e.target.value;
+                      syncSelectedMeta();
+                    },
+                  },
+                  ...configs.map((c) => h('option', { value: c.path, selected: c.path === selectedPath }, formatCfg(c))),
+                );
+          applyBtn.addEventListener('click', async () => {
+            applyBtn.disabled = true;
+            applyBtn.lastChild.textContent = t('maintNginxApplying');
+            try {
+              await api(`projects/${encodeURIComponent(projectId)}/maintenance/nginx/apply`, {
+                method: 'POST',
+                body: {
+                  configPath: selectedPath,
+                  ...(overrides?.dir ? { dir: overrides.dir } : {}),
+                  ...(overrides?.retryAfterSec ? { retryAfterSec: overrides.retryAfterSec } : {}),
+                },
+              });
+              showToast(t('maintNginxApplied'), 'ok');
+              loadNginxModal();
+            } catch (err) {
+              showToast(err.message, 'error');
+              applyBtn.disabled = false;
+              syncSelectedMeta();
+            }
+          });
+          syncSelectedMeta();
+          sections.push(
+            h(
+              'div',
+              { class: 'nginx-auto-apply', style: { marginBottom: '12px' } },
+              h('div', { class: 'small', style: { display: 'flex', alignItems: 'center', marginBottom: '6px' } }, h('strong', null, t('maintNginxSelectConfig')), badgeEl),
+              pickerEl,
+              h('div', { class: 'modal-foot', style: { marginTop: '10px', justifyContent: 'flex-start' } }, applyBtn),
+            ),
+          );
+        } else {
+          sections.push(h('p', { class: 'muted small' }, t('maintNginxNoneFound')));
+        }
+
+        const detailsEl = h(
+          'details',
+          configs.length === 0 ? { open: true } : {},
+          h('summary', { class: 'small muted', style: { cursor: 'pointer', marginBottom: '8px' } }, t('maintNginxManual')),
+          h('p', { class: 'muted small' }, t('maintNginxHint')),
+          h('pre', { class: 'nginx-snippet-pre mono' }, snippet),
+          h('div', { class: 'modal-foot' }, copyBtn),
+        );
+        sections.push(detailsEl);
+        bodyEl.replaceChildren(...sections);
+      })
+      .catch((err) => {
+        bodyEl.replaceChildren(h('div', { class: 'toast-error' }, err.message));
+      });
+  };
+  loadNginxModal();
 }
 
 function openEnvEditorModal(projectId) {

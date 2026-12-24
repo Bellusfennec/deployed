@@ -1,5 +1,9 @@
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { chmod, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 function escHtml(str) {
   return String(str ?? '')
@@ -356,4 +360,348 @@ location / {
     # ... your existing proxy_pass / root directives ...
 }
 `;
+}
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+function maintenanceMarkers(projectId) {
+  return {
+    serverStart: `# deployed:maintenance:${projectId}:start`,
+    serverEnd: `# deployed:maintenance:${projectId}:end`,
+    checkStart: `# deployed:maintenance-check:${projectId}:start`,
+    checkEnd: `# deployed:maintenance-check:${projectId}:end`,
+  };
+}
+
+/** Removes any previously injected deployed maintenance blocks for `projectId`. */
+export function removeMaintenanceFromNginxConfig(configText, projectId) {
+  const { serverStart, serverEnd, checkStart, checkEnd } = maintenanceMarkers(projectId);
+  let out = String(configText ?? '');
+  for (const [start, end] of [
+    [serverStart, serverEnd],
+    [checkStart, checkEnd],
+  ]) {
+    const re = new RegExp(`(?:\\r?\\n)?[ \\t]*${escapeRegExp(start)}[\\s\\S]*?${escapeRegExp(end)}[ \\t]*(?:\\r?\\n)?`, 'gu');
+    out = out.replace(re, '\n');
+  }
+  return out.replace(/\n{3,}/gu, '\n\n');
+}
+
+/** Finds all top-level nginx blocks matching `{ ... }` while ignoring comments and quotes. */
+function findBlocks(text, startIdx = 0, endIdx = text.length) {
+  const blocks = [];
+  let i = startIdx;
+  while (i < endIdx) {
+    const ch = text[i];
+    if (ch === '#') {
+      const nl = text.indexOf('\n', i);
+      i = nl === -1 ? endIdx : nl + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i += 1;
+      while (i < endIdx) {
+        if (text[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (text[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '{') {
+      // Capture header on the same statement (back to previous ;, {, }, or startIdx).
+      let hStart = i - 1;
+      while (hStart >= startIdx && text[hStart] !== ';' && text[hStart] !== '{' && text[hStart] !== '}') {
+        hStart -= 1;
+      }
+      const header = text.slice(hStart + 1, i).replace(/#[^\n]*/gu, '').trim();
+      let depth = 1;
+      let j = i + 1;
+      while (j < endIdx && depth > 0) {
+        const c = text[j];
+        if (c === '#') {
+          const nl = text.indexOf('\n', j);
+          j = nl === -1 ? endIdx : nl + 1;
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          const quote = c;
+          j += 1;
+          while (j < endIdx) {
+            if (text[j] === '\\') {
+              j += 2;
+              continue;
+            }
+            if (text[j] === quote) {
+              j += 1;
+              break;
+            }
+            j += 1;
+          }
+          continue;
+        }
+        if (c === '{') depth += 1;
+        else if (c === '}') depth -= 1;
+        j += 1;
+      }
+      if (depth === 0) {
+        blocks.push({ header, openBrace: i, closeBrace: j - 1 });
+        i = j;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return blocks;
+}
+
+function lineIndentAt(text, idx) {
+  const nl = text.lastIndexOf('\n', idx - 1);
+  const line = text.slice(nl + 1, idx);
+  const m = /^[ \t]*/u.exec(line);
+  return m ? m[0] : '';
+}
+
+function isExactRootLocation(header) {
+  return /^location\s+\/$/u.test(header.replace(/\s+/gu, ' ').trim());
+}
+
+/**
+ * Safely and idempotently injects maintenance blocks into an nginx site config.
+ * Only touches `location / {` blocks (never `/deploy/`, `location = /`, or other paths).
+ */
+export function injectMaintenanceIntoNginxConfig(configText, project) {
+  const clean = removeMaintenanceFromNginxConfig(configText, project.id);
+  const { dir, flagPath } = maintenancePaths(project);
+  const safeId = project.id.replace(/[^a-z0-9_]/giu, '_');
+  const retry = project.maintenance?.retryAfterSec ?? 30;
+  const nginxDir = dir.replace(/\\/gu, '/');
+  const nginxFlag = flagPath.replace(/\\/gu, '/');
+  const { serverStart, serverEnd, checkStart, checkEnd } = maintenanceMarkers(project.id);
+  const eol = clean.includes('\r\n') ? '\r\n' : '\n';
+
+  const topBlocks = findBlocks(clean);
+  const edits = [];
+
+  for (const srv of topBlocks) {
+    if (!/^server\b/u.test(srv.header)) continue;
+    const innerBlocks = findBlocks(clean, srv.openBrace + 1, srv.closeBrace);
+    const rootLocations = innerBlocks.filter((b) => isExactRootLocation(b.header));
+    if (rootLocations.length === 0) continue;
+
+    for (const loc of rootLocations) {
+      const locIndent = lineIndentAt(clean, loc.openBrace);
+      const innerIndent = `${locIndent}    `;
+      const snippet = [
+        `${innerIndent}${checkStart}`,
+        `${innerIndent}if (-f ${nginxFlag}) {`,
+        `${innerIndent}    return 503;`,
+        `${innerIndent}}`,
+        `${innerIndent}${checkEnd}`,
+      ].join(eol);
+      edits.push({
+        pos: loc.openBrace + 1,
+        text: `${eol}${snippet}`,
+      });
+    }
+
+    const srvIndent = lineIndentAt(clean, srv.closeBrace);
+    const innerIndent = `${srvIndent}    `;
+    const srvSnippet = [
+      `${innerIndent}${serverStart}`,
+      `${innerIndent}error_page 503 @maintenance_${safeId};`,
+      `${innerIndent}location @maintenance_${safeId} {`,
+      `${innerIndent}    root ${nginxDir};`,
+      `${innerIndent}    add_header Retry-After ${retry} always;`,
+      `${innerIndent}    add_header Cache-Control "no-store" always;`,
+      `${innerIndent}    rewrite ^(.*)$ /${project.id}.html break;`,
+      `${innerIndent}}`,
+      `${innerIndent}${serverEnd}`,
+    ].join(eol);
+    const lineStart = clean.lastIndexOf('\n', srv.closeBrace - 1) + 1;
+    edits.push({
+      pos: lineStart,
+      text: `${srvSnippet}${eol}`,
+    });
+  }
+
+  if (edits.length === 0) {
+    throw new Error('No server block with "location / {" found in nginx config');
+  }
+
+  // Apply edits from end to start so offsets stay valid.
+  edits.sort((a, b) => b.pos - a.pos);
+  let result = clean;
+  for (const edit of edits) {
+    result = result.slice(0, edit.pos) + edit.text + result.slice(edit.pos);
+  }
+  return result;
+}
+
+function extractProjectHosts(project) {
+  const hosts = new Set();
+  const addUrl = (raw) => {
+    if (!raw || typeof raw !== 'string') return;
+    try {
+      const h = new URL(raw).hostname.toLowerCase();
+      if (h && h !== '127.0.0.1' && h !== 'localhost' && h !== '::1') hosts.add(h);
+    } catch {
+      /* ignore invalid url */
+    }
+  };
+  for (const link of project.ui?.links ?? []) addUrl(link?.url);
+  for (const check of project.monitor?.chain ?? []) addUrl(check?.url);
+  return hosts;
+}
+
+/**
+ * Discovers nginx site config files that contain a `server { ... location / { ... } }` block.
+ */
+export async function discoverNginxConfigs(
+  project,
+  { dirs = ['/etc/nginx/sites-enabled', '/etc/nginx/conf.d'] } = {},
+) {
+  const seen = new Set();
+  const configs = [];
+  const projectHosts = extractProjectHosts(project);
+  const idLower = String(project.id ?? '').toLowerCase();
+  const marker = maintenanceMarkers(project.id).serverStart;
+
+  for (const dir of dirs) {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      if (entry.name.endsWith('.bak') || entry.name.endsWith('.deployed.bak')) continue;
+      const fullPath = join(dir, entry.name);
+      let real;
+      try {
+        real = await realpath(fullPath);
+      } catch {
+        continue;
+      }
+      if (seen.has(real)) continue;
+      seen.add(real);
+
+      let text;
+      try {
+        text = await readFile(real, 'utf8');
+      } catch {
+        continue;
+      }
+
+      const topBlocks = findBlocks(text);
+      const hasRootLoc = topBlocks.some(
+        (srv) => /^server\b/u.test(srv.header) && findBlocks(text, srv.openBrace + 1, srv.closeBrace).some((b) => isExactRootLocation(b.header)),
+      );
+      if (!hasRootLoc) continue;
+
+      const serverNames = [];
+      for (const m of text.matchAll(/^[ \t]*server_name[ \t]+([^;#]+);/gmu)) {
+        for (const token of m[1].trim().split(/\s+/u)) {
+          if (token && token !== '_' && !serverNames.includes(token)) serverNames.push(token);
+        }
+      }
+
+      const installed = text.includes(marker);
+      let score = 0;
+      if (installed) score += 20;
+      for (const name of serverNames) {
+        if (projectHosts.has(name.toLowerCase())) score += 100;
+      }
+      if (idLower && (entry.name.toLowerCase().includes(idLower) || real.toLowerCase().includes(idLower))) {
+        score += 50;
+      }
+      if (entry.name === 'default' || entry.name === '00-default-reject.conf') score -= 10;
+
+      configs.push({
+        path: fullPath,
+        realPath: real,
+        serverNames,
+        installed,
+        recommended: false,
+        _score: score,
+      });
+    }
+  }
+
+  configs.sort((a, b) => b._score - a._score || a.path.localeCompare(b.path));
+  if (configs.length > 0 && configs[0]._score > 0) configs[0].recommended = true;
+  return configs.map(({ _score, ...rest }) => rest);
+}
+
+async function defaultRunExec(cmd, args) {
+  const res = await execFileAsync(cmd, args, { timeout: 15_000 });
+  return { stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+}
+
+/**
+ * Atomically injects maintenance config into an nginx config file, verifies with `nginx -t`,
+ * rolls back on failure, and reloads nginx.
+ */
+export async function applyMaintenanceToNginx(
+  project,
+  { configPath, nginxDirs = ['/etc/nginx'], dataDir = null, runExec = defaultRunExec } = {},
+) {
+  if (!configPath || typeof configPath !== 'string' || !isAbsolute(configPath)) {
+    throw new Error('configPath must be an absolute path inside nginx directory');
+  }
+  const resolvedTarget = resolve(configPath);
+  const allowed = nginxDirs.some((d) => {
+    const absDir = resolve(d);
+    return resolvedTarget === absDir || resolvedTarget.startsWith(absDir + sep);
+  });
+  if (!allowed) {
+    throw new Error(`configPath must be inside ${nginxDirs.join(', ')}`);
+  }
+
+  const realTarget = await realpath(resolvedTarget);
+  const original = await readFile(realTarget, 'utf8');
+  const updated = injectMaintenanceIntoNginxConfig(original, project);
+  const { dir } = maintenancePaths(project);
+  await ensureMaintenanceDir(dir, dataDir);
+
+  const backupPath = `${realTarget}.deployed.bak`;
+  await writeFile(backupPath, original, 'utf8').catch(() => {});
+  await writeFile(realTarget, updated, 'utf8');
+
+  const execWithSudoFallback = async (cmd, args) => {
+    try {
+      return await runExec(cmd, args);
+    } catch (err) {
+      const msg = `${err.stderr ?? ''} ${err.message ?? ''}`;
+      if (/permission denied|must be root|failed.*open/iu.test(msg)) {
+        return await runExec('sudo', ['-n', cmd, ...args]);
+      }
+      throw err;
+    }
+  };
+
+  try {
+    await execWithSudoFallback('nginx', ['-t']);
+  } catch (err) {
+    await writeFile(realTarget, original, 'utf8');
+    const detail = (err.stderr || err.message || 'nginx -t failed').trim();
+    throw new Error(`nginx -t failed (changes rolled back): ${detail}`);
+  }
+
+  try {
+    await execWithSudoFallback('systemctl', ['reload', 'nginx']);
+  } catch {
+    await execWithSudoFallback('nginx', ['-s', 'reload']);
+  }
+
+  return { ok: true, configPath: resolvedTarget, realPath: realTarget, backupPath, reloaded: true };
 }

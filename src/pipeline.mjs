@@ -207,7 +207,7 @@ class Execution {
       return this.run.stepSkipped(nextIndex, reason);
     }
     return this.step(
-      () => this.command(step.run, { cwd: step.cwd ? resolve(this.base, step.cwd) : undefined, ...step }),
+      () => this.command(step.run, { ...step, cwd: step.cwd ? resolve(this.base, step.cwd) : undefined }),
       { softFailName: step.continueOnError ? step.name : null },
     );
   }
@@ -417,7 +417,7 @@ class Execution {
             ? project.rollbackSteps
             : [...(project.preDeploy ?? []), ...project.steps, ...(project.postDeploy ?? [])];
           for (const step of rbSteps) {
-            await this.command(step.run, { cwd: step.cwd ? resolve(this.base, step.cwd) : undefined, ...step });
+            await this.command(step.run, { ...step, cwd: step.cwd ? resolve(this.base, step.cwd) : undefined });
           }
           await run.stepFinished(idx, 'success');
           error.rolledBackTo = lastGoodSha.slice(0, 7);
