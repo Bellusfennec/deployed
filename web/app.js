@@ -4823,6 +4823,28 @@ function maintNginxStatus(projectId, overrides = {}, onChange = () => {}) {
         box.replaceChildren(
           h('i', { class: 'dot ok' }),
           h('span', null, t('maintNginxOk')),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn ghost',
+              onclick: async (e) => {
+                if (!window.confirm(t('maintNginxRemoveConfirm'))) return;
+                const btn = e.currentTarget;
+                btn.disabled = true;
+                btn.textContent = t('maintNginxRemoving');
+                try {
+                  await api(`projects/${encodeURIComponent(projectId)}/maintenance/nginx/remove`, { method: 'POST', body: {} });
+                  showToast(t('maintNginxRemoved'), 'ok');
+                } catch (err) {
+                  showToast(err.message, 'bad');
+                }
+                await load();
+                onChange();
+              },
+            },
+            t('maintNginxRemove'),
+          ),
           h('button', { type: 'button', class: 'btn ghost', onclick: details }, icon('code', 'ico-sm'), t('maintNginxBtn')),
         );
         return;
@@ -5593,8 +5615,15 @@ function overviewView(hdr) {
           const buckets = lastApp ? md?.series?.[lastApp.id] : null;
           const avgMs = (() => {
             if (!Array.isArray(buckets)) return null;
-            const vals = buckets.map((b) => b.ms_avg).filter((v) => v != null && Number.isFinite(v));
-            return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+            // Only healthy slots, weighted by how many probes they hold: failures are not latency.
+            let sum = 0;
+            let n = 0;
+            for (const b of buckets) {
+              if (b.ms_avg == null || !Number.isFinite(b.ms_avg) || !(b.ok > 0)) continue;
+              sum += b.ms_avg * b.ok;
+              n += b.ok;
+            }
+            return n ? Math.round(sum / n) : null;
           })();
           const inc24 = Array.isArray(md?.incidents) ? md.incidents.filter((x) => !x.is_deploy).length : 0;
           const failingDeps = (md?.checks || []).filter((c) => c.group === 'local' && (c.state === 'bad' || c.state === 'warn'));

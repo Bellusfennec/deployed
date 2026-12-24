@@ -201,9 +201,9 @@ export function renderCharts(container, timings, { onSelectRun } = {}) {
   modeWrap.append(titleSpan, seg);
   container.append(modeWrap);
 
-  const renderVisual = (pts, slots, medVal, formatFn) => {
+  const renderVisual = (pts, slots, medVal, formatFn, statPts = pts) => {
     if (mode === 'line') return lineSvg(pts, slots, onSelectRun, medVal);
-    if (mode === 'stats') return statsBlock(pts.map((p) => p.v), formatFn);
+    if (mode === 'stats') return statsBlock(statPts.map((p) => p.v), formatFn);
     return barsSvg(pts, slots, onSelectRun);
   };
 
@@ -260,13 +260,20 @@ export function renderCharts(container, timings, { onSelectRun } = {}) {
       return {
         v,
         f: bad ? v : 0,
+        bad,
         runId: x.id,
         commit: x.commit,
         tip: `${x.commit}${by(x)} · ${x.ts?.slice(0, 16).replace('T', ' ')} · ${fmtSec(v)}${bad ? ` · ${t('failedWord')}` : ''}`,
       };
     });
-    const med = median(pts.map((p) => p.v));
-    container.append(cardEl(k, fmtSec(pts[pts.length - 1].v), `med ${fmtSec(med)}`, renderVisual(pts, 30, med, fmtSec), k === 'total'));
+    // A failed run stops early or hangs until a timeout: its time says nothing about how long a normal
+    // deploy takes, so the median and the stats use the successful runs only (all runs if none succeeded).
+    const okPts = pts.filter((p) => !p.bad && p.v != null);
+    const basis = okPts.length ? okPts : pts;
+    const excluded = okPts.length ? pts.filter((p) => p.bad && p.v != null).length : 0;
+    const med = median(basis.map((p) => p.v));
+    const sub = `med ${fmtSec(med)}${excluded ? ` · ${t('okRunsOnly')}` : ''}`;
+    container.append(cardEl(k, fmtSec(pts[pts.length - 1].v), sub, renderVisual(pts, 30, med, fmtSec, basis), k === 'total'));
   }
 
   if (r.some((x) => x.healthAttempts)) {

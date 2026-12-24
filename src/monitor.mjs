@@ -1090,7 +1090,8 @@ export class Monitor {
         } else {
           b.muted += 1;
         }
-        if (ms != null) {
+        if (ms != null && code !== 0) {
+          // A failed probe's time (a timeout, a refused connection) is not the service's latency.
           b.msSum += ms;
           b.msCnt += 1;
           if (b.ms_max === null || ms > b.ms_max) b.ms_max = ms;

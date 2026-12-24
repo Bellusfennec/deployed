@@ -14,6 +14,7 @@ import {
   getMaintenanceStatus,
   injectMaintenanceIntoNginxConfig,
   maintenancePaths,
+  removeMaintenanceFromNginx,
   removeMaintenanceFromNginxConfig,
   renderDefaultMaintenanceHtml,
   renderNginxSnippet,
@@ -527,6 +528,45 @@ test('applyMaintenanceToNginx writes config, reloads, and rolls back if nginx -t
     const after = await readFile(cfgPath, 'utf8');
     assert.ok(after.includes('error_page 503 @maintenance_my_app;'));
     assert.ok(after.includes('if (-f '));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('removeMaintenanceFromNginx rolls the page back out and restores the original config', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'deployed-ngx-rm-'));
+  try {
+    const cfgPath = join(dir, 'site.conf');
+    const original = `server {
+    listen 80;
+    server_name app.local;
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+    }
+}
+`;
+    await writeFile(cfgPath, original, 'utf8');
+    const project = { id: 'my-app', maintenance: { enabled: true, dir: join(dir, 'maint'), retryAfterSec: 30 } };
+    const ok = async () => ({ stdout: '', stderr: '' });
+    await applyMaintenanceToNginx(project, { configPath: cfgPath, nginxDirs: [dir], dataDir: dir, runExec: ok });
+    assert.ok((await readFile(cfgPath, 'utf8')).includes('deployed:maintenance:my-app'));
+
+    const calls = [];
+    const res = await removeMaintenanceFromNginx(project, {
+      configPath: cfgPath,
+      nginxDirs: [dir],
+      dataDir: dir,
+      runExec: async (cmd, args) => {
+        calls.push([cmd, ...args].join(' '));
+        return { stdout: '', stderr: '' };
+      },
+    });
+    assert.deepEqual(res.removed, [cfgPath]);
+    assert.deepEqual(calls, ['nginx -t', 'systemctl reload nginx']);
+    const after = await readFile(cfgPath, 'utf8');
+    assert.ok(!after.includes('deployed:maintenance'));
+    assert.ok(!after.includes('return 503'));
+    assert.equal(after.replace(/\s+/gu, ' ').trim(), original.replace(/\s+/gu, ' ').trim());
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

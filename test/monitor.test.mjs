@@ -219,6 +219,7 @@ describe('monitor probes and diagnosis', () => {
         monitor: {
           enabled: true,
           intervalSec: 10,
+          host: { enabled: false },
           gateway: { enabled: false },
           external: { enabled: false },
         },

@@ -129,6 +129,9 @@ function latencyStripSvg(buckets, { deploys = [], projectId = null } = {}) {
       const hh = Math.min(16, Math.max(2.5, (b.ms_avg / mx) * 16));
       const cls = b.bad > 0 ? 'ms-bar bad' : b.warn > 0 ? 'ms-bar warn' : 'ms-bar';
       kids.push(svgEl('rect', { class: cls, x: i * w + w * 0.08, y: 17 - hh, width: Math.max(0.4, w * 0.84), height: hh, rx: 0.5 }));
+    } else if (b.bad > 0) {
+      // Only failed probes in this slot: show the failure without pretending it has a latency.
+      kids.push(svgEl('rect', { class: 'ms-bar bad', x: i * w + w * 0.08, y: 14.5, width: Math.max(0.4, w * 0.84), height: 2.5, rx: 0.5 }));
     } else {
       kids.push(svgEl('rect', { class: 'u-none', x: i * w + w * 0.08, y: 15, width: Math.max(0.4, w * 0.84), height: 2 }));
     }

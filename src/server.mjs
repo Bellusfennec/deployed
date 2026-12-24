@@ -8,7 +8,7 @@ import { ID, readRawConfig, saveRawConfig } from './config.mjs';
 import { nextRun, validateCron } from './cron.mjs';
 import { diagnoseAll } from './doctor.mjs';
 import { readEnvDocument, saveEnvFile, serializeEnvEntries } from './env-editor.mjs';
-import { applyMaintenanceToNginx, discoverNginxConfigs, maintenancePaths, renderNginxSnippet, resolveHtmlContent } from './maintenance.mjs';
+import { applyMaintenanceToNginx, discoverNginxConfigs, maintenancePaths, removeMaintenanceFromNginx, renderNginxSnippet, resolveHtmlContent } from './maintenance.mjs';
 import { getDiskBreakdown } from './monitor.mjs';
 import { currentRelease } from './release-fs.mjs';
 import { Conflict, NotFound } from './scheduler.mjs';
@@ -702,7 +702,7 @@ export function createApp({
       await scheduler.setPaused(id, false);
       return json(res, 200, { ok: true, autoDeploy: enabled });
     }
-    const maintMatch = /^\/api\/projects\/([a-z0-9-]+)\/maintenance(?:\/(preview|nginx|nginx\/apply))?$/u.exec(path);
+    const maintMatch = /^\/api\/projects\/([a-z0-9-]+)\/maintenance(?:\/(preview|nginx|nginx\/apply|nginx\/remove))?$/u.exec(path);
     if (maintMatch) {
       const [, id, sub] = maintMatch;
       if (!sub && method === 'POST') {
@@ -785,6 +785,17 @@ export function createApp({
           paths: maintenancePaths(mergedProj),
           configs,
         });
+      }
+      if (sub === 'nginx/remove' && method === 'POST') {
+        const proj = scheduler.project(id);
+        const body = await readBody(req);
+        const configPath = typeof body?.configPath === 'string' && body.configPath.trim() ? body.configPath.trim() : null;
+        try {
+          const result = await removeMaintenanceFromNginx(proj, { configPath, dataDir: state.config.dataDir });
+          return json(res, 200, result);
+        } catch (err) {
+          throw new HttpError(400, err.message);
+        }
       }
       if (sub === 'nginx/apply' && method === 'POST') {
         const proj = scheduler.project(id);

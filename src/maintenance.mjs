@@ -674,12 +674,12 @@ async function defaultRunExec(cmd, args) {
 }
 
 /**
- * Atomically injects maintenance config into an nginx config file, verifies with `nginx -t`,
- * rolls back on failure, and reloads nginx.
+ * Rewrites one nginx config with `transform(original)`, verifies it with `nginx -t`, rolls the file
+ * back if nginx rejects it, then reloads nginx. Never leaves nginx with a broken config.
  */
-export async function applyMaintenanceToNginx(
+async function rewriteNginxConfig(
   project,
-  { configPath, nginxDirs = ['/etc/nginx'], dataDir = null, runExec = defaultRunExec } = {},
+  { configPath, nginxDirs = ['/etc/nginx'], dataDir = null, runExec = defaultRunExec, transform, backup = true } = {},
 ) {
   if (!configPath || typeof configPath !== 'string' || !isAbsolute(configPath)) {
     throw new Error('configPath must be an absolute path inside nginx directory');
@@ -699,12 +699,12 @@ export async function applyMaintenanceToNginx(
     throw new Error(`resolved configPath must be inside ${nginxDirs.join(', ')}`);
   }
   const original = await readFile(realTarget, 'utf8');
-  const updated = injectMaintenanceIntoNginxConfig(original, project);
+  const updated = transform(original);
   const { dir } = maintenancePaths(project);
   await ensureMaintenanceDir(dir, dataDir);
 
   const backupPath = join(dir, `${project.id}.nginx.bak`);
-  await writeFile(backupPath, original, { encoding: 'utf8', mode: 0o600 }).catch(() => {});
+  if (backup) await writeFile(backupPath, original, { encoding: 'utf8', mode: 0o600 }).catch(() => {});
   await writeFile(realTarget, updated, 'utf8');
 
   const execWithSudoFallback = async (cmd, args) => {
@@ -734,4 +734,38 @@ export async function applyMaintenanceToNginx(
   }
 
   return { ok: true, configPath: resolvedTarget, realPath: realTarget, backupPath, reloaded: true };
+}
+
+/** Adds the maintenance page to one nginx config (idempotent), checks it and reloads nginx. */
+export function applyMaintenanceToNginx(project, options = {}) {
+  return rewriteNginxConfig(project, {
+    ...options,
+    transform: (original) => injectMaintenanceIntoNginxConfig(original, project),
+  });
+}
+
+/**
+ * Rolls the maintenance page back out of nginx: removes only the blocks deployed added
+ * (everything else in the config stays), checks the result and reloads nginx.
+ * Without `configPath` it cleans every config that contains the project's blocks.
+ */
+export async function removeMaintenanceFromNginx(project, { configPath = null, dirs, ...options } = {}) {
+  let targets;
+  if (configPath) {
+    targets = [configPath];
+  } else {
+    const configs = await discoverNginxConfigs(project, { dirs });
+    targets = configs.filter((c) => c.installed).map((c) => c.path);
+  }
+  if (targets.length === 0) return { ok: true, removed: [], reloaded: false };
+  const removed = [];
+  for (const path of targets) {
+    await rewriteNginxConfig(project, {
+      ...options,
+      configPath: path,
+      transform: (original) => removeMaintenanceFromNginxConfig(original, project.id),
+    });
+    removed.push(path);
+  }
+  return { ok: true, removed, reloaded: true };
 }
