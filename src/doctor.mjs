@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import { access, chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
-import { dirname, join, parse, resolve } from 'node:path';
+import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { remoteHead } from './git.mjs';
 
@@ -335,6 +335,53 @@ export async function diagnoseProject(project) {
           level: 'warn',
           detail: 'non-interactive sudo (-n) is not permitted for this user',
           fix: 'Add NOPASSWD rules to /etc/sudoers.d/deployed for this user',
+        });
+      }
+    }
+  }
+
+  if (project.maintenance?.enabled) {
+    const maintDir = project.maintenance.dir;
+    const accessRes = await diagnosePathAccess(maintDir, { needWrite: true });
+    if (accessRes.ok) {
+      checks.push({
+        id: 'maintenance_dir',
+        label: 'maintenance.dir',
+        ok: true,
+        level: 'ok',
+        detail: `${maintDir} writable`,
+      });
+    } else {
+      checks.push({
+        id: 'maintenance_dir',
+        label: 'maintenance.dir',
+        ok: false,
+        level: 'bad',
+        detail: accessRes.message,
+        fix: accessRes.fixCmd,
+      });
+    }
+    if (project.maintenance.htmlFile) {
+      const baseDir = project.workdir || project.release?.dir || '.';
+      const target = isAbsolute(project.maintenance.htmlFile)
+        ? project.maintenance.htmlFile
+        : resolve(baseDir, project.maintenance.htmlFile);
+      const htmlState = await probePath(target, fsConstants.R_OK);
+      if (htmlState === 'ok') {
+        checks.push({
+          id: 'maintenance_html',
+          label: 'maintenance.htmlFile',
+          ok: true,
+          level: 'ok',
+          detail: target,
+        });
+      } else {
+        checks.push({
+          id: 'maintenance_html',
+          label: 'maintenance.htmlFile',
+          ok: false,
+          level: 'warn',
+          detail: `maintenance htmlFile ${htmlState === 'denied' ? 'not readable' : 'not found'}: ${target} (will fall back to default page)`,
         });
       }
     }

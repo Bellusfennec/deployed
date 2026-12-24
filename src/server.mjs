@@ -4,11 +4,13 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { FailureLimiter, parseCookies, Sessions, verifyPassword } from './auth.mjs';
-import { readRawConfig, saveRawConfig } from './config.mjs';
+import { ID, readRawConfig, saveRawConfig } from './config.mjs';
 import { nextRun, validateCron } from './cron.mjs';
 import { diagnoseAll } from './doctor.mjs';
 import { readEnvDocument, saveEnvFile, serializeEnvEntries } from './env-editor.mjs';
+import { maintenancePaths, renderNginxSnippet, resolveHtmlContent } from './maintenance.mjs';
 import { getDiskBreakdown } from './monitor.mjs';
+import { currentRelease } from './release-fs.mjs';
 import { Conflict, NotFound } from './scheduler.mjs';
 import { FINISHED } from './run.mjs';
 import { BADGE_COLORS, renderBadgeSvg } from './status-page.mjs';
@@ -676,6 +678,111 @@ export function createApp({
           }
         }
         return json(res, 200, { ...saved, restarted, restartError });
+      }
+      throw new HttpError(405, 'method not allowed');
+    }
+    const autoDeployMatch = /^\/api\/projects\/([a-z0-9-]+)\/auto-deploy$/u.exec(path);
+    if (autoDeployMatch) {
+      if (method !== 'POST') throw new HttpError(405, 'use POST');
+      const [, id] = autoDeployMatch;
+      scheduler.project(id);
+      if (!configPath || state.config.ui?.allowConfigEdit === false) {
+        throw new HttpError(403, 'config editor disabled');
+      }
+      const body = await readBody(req);
+      const enabled = Boolean(body?.enabled);
+      const raw = await readRawConfig(configPath);
+      const idx = (raw.projects ?? []).findIndex((p) => p.id === id);
+      if (idx === -1) throw new HttpError(404, `no project "${id}"`);
+      raw.projects[idx].autoDeploy = enabled;
+      const nextConfig = await saveRawConfig(configPath, raw, dirname(resolve(configPath)));
+      state.config = nextConfig;
+      state.passwordHash = nextConfig.auth?.passwordHash ?? null;
+      if (onConfigReload) await onConfigReload(nextConfig);
+      await scheduler.setPaused(id, false);
+      return json(res, 200, { ok: true, autoDeploy: enabled });
+    }
+    const maintMatch = /^\/api\/projects\/([a-z0-9-]+)\/maintenance(?:\/(preview|nginx))?$/u.exec(path);
+    if (maintMatch) {
+      const [, id, sub] = maintMatch;
+      if (!sub && method === 'POST') {
+        scheduler.project(id);
+        const body = await readBody(req);
+        const status = await scheduler.setMaintenance(id, Boolean(body?.active));
+        return json(res, 200, status);
+      }
+      if (sub === 'preview' && method === 'GET') {
+        let proj = null;
+        try {
+          proj = scheduler.project(id);
+        } catch (err) {
+          if (!(err instanceof NotFound) || !ID.test(id)) throw err;
+          proj = {
+            id,
+            name: id,
+            strategy: 'command',
+            workdir: null,
+            release: {},
+            maintenance: {
+              enabled: true,
+              dir: join(state.config.dataDir, 'maintenance'),
+              title: '',
+              message: '',
+              retryAfterSec: 30,
+              htmlFile: null,
+            },
+          };
+        }
+        const retryParam = url.searchParams.get('retryAfterSec');
+        const retryNum = retryParam !== null ? Number(retryParam) : null;
+        const overrideMaint = {
+          ...(proj.maintenance ?? {}),
+          ...(url.searchParams.has('title') ? { title: url.searchParams.get('title').slice(0, 120) } : {}),
+          ...(url.searchParams.has('message') ? { message: url.searchParams.get('message').slice(0, 500) } : {}),
+          ...(url.searchParams.has('htmlFile') ? { htmlFile: url.searchParams.get('htmlFile').trim() || null } : {}),
+          ...(url.searchParams.has('dir') && url.searchParams.get('dir').trim() ? { dir: url.searchParams.get('dir').trim() } : {}),
+          ...(retryNum !== null && Number.isInteger(retryNum) && retryNum >= 5 && retryNum <= 3600 ? { retryAfterSec: retryNum } : {}),
+        };
+        const mergedProj = { ...proj, maintenance: overrideMaint };
+        const projectDir = proj.strategy === 'releases'
+          ? (await currentRelease(proj)) || proj.release?.dir
+          : proj.workdir;
+        const resolved = await resolveHtmlContent(mergedProj, { projectDir, lang: state.config.ui?.lang ?? 'en' });
+        return send(res, 200, resolved.html, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-security-policy':
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'",
+        });
+      }
+      if (sub === 'nginx' && method === 'GET') {
+        let proj = null;
+        try {
+          proj = scheduler.project(id);
+        } catch (err) {
+          if (!(err instanceof NotFound) || !ID.test(id)) throw err;
+          proj = {
+            id,
+            name: id,
+            maintenance: {
+              dir: join(state.config.dataDir, 'maintenance'),
+              retryAfterSec: 30,
+            },
+          };
+        }
+        const retryParam = url.searchParams.get('retryAfterSec');
+        const retryNum = retryParam !== null ? Number(retryParam) : null;
+        const overrideMaint = {
+          ...(proj.maintenance ?? {}),
+          ...(url.searchParams.has('dir') && url.searchParams.get('dir').trim() ? { dir: url.searchParams.get('dir').trim() } : {}),
+          ...(retryNum !== null && Number.isInteger(retryNum) && retryNum >= 5 && retryNum <= 3600 ? { retryAfterSec: retryNum } : {}),
+        };
+        const mergedProj = { ...proj, maintenance: overrideMaint };
+        return json(res, 200, {
+          ok: true,
+          snippet: renderNginxSnippet(mergedProj),
+          paths: maintenancePaths(mergedProj),
+        });
       }
       throw new HttpError(405, 'method not allowed');
     }

@@ -2082,6 +2082,88 @@ mark.log-hl {
   background: color-mix(in srgb, var(--warn) 14%, transparent);
   color: var(--warn);
 }
+/* ---- Auto / Manual segmented toggle & Maintenance ---- */
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface-2, var(--surface));
+}
+.mode-switch button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 10px;
+  cursor: pointer;
+  line-height: 1.2;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.mode-switch button + button {
+  border-left: 1px solid var(--line);
+}
+.mode-switch button:hover {
+  color: var(--text);
+}
+.mode-switch button.active {
+  background: color-mix(in srgb, var(--ok) 18%, transparent);
+  color: var(--ok);
+}
+.mode-switch button.active.is-manual {
+  background: color-mix(in srgb, var(--warn) 20%, transparent);
+  color: var(--warn);
+}
+.mode-switch button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.pending-banner.is-manual {
+  border-color: color-mix(in srgb, var(--warn) 52%, var(--line));
+}
+.maint-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--line));
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+  border-radius: var(--radius);
+  padding: 8px 12px;
+}
+.maint-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.maint-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn.is-maint {
+  border-color: color-mix(in srgb, var(--warn) 60%, var(--line));
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+.nginx-snippet-pre {
+  margin: 10px 0 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow: auto;
+  max-height: 360px;
+  white-space: pre;
+}
 .btn.is-live {
   border-color: color-mix(in srgb, var(--bad) 55%, var(--line));
   background: color-mix(in srgb, var(--bad) 14%, transparent);

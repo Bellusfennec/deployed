@@ -225,6 +225,42 @@ function openCommandPalette() {
       ico: 'tag',
       run: () => openDeployRefModal(pid),
     },
+    ...(statusMap[pid]
+      ? [
+          {
+            cat: t('actionRun'),
+            label: `${!statusMap[pid].autoDeploy || statusMap[pid].autoDeployPaused ? t('modeAuto') : t('modeManual')} (${pid})`,
+            ico: !statusMap[pid].autoDeploy || statusMap[pid].autoDeployPaused ? 'play' : 'pause',
+            run: async () => {
+              const wantAuto = !statusMap[pid].autoDeploy || Boolean(statusMap[pid].autoDeployPaused);
+              if (meta?.allowConfigEdit) {
+                await api(`projects/${encodeURIComponent(pid)}/auto-deploy`, { method: 'POST', body: { enabled: wantAuto } });
+              } else {
+                await api(`projects/${encodeURIComponent(pid)}/pause`, { method: 'POST', body: { paused: !wantAuto } });
+              }
+              showToast(wantAuto ? t('autoDeployEnabled') : t('autoDeployDisabled'), wantAuto ? 'ok' : 'warn');
+              route();
+            },
+          },
+          ...(statusMap[pid].maintenance?.enabled || statusMap[pid].maintenance?.active
+            ? [
+                {
+                  cat: t('actionRun'),
+                  label: `${statusMap[pid].maintenance?.active ? t('maintTurnOff') : t('maintTurnOn')} (${pid})`,
+                  needsConfirm: !statusMap[pid].maintenance?.active,
+                  confirmLabel: `${t('confirmMaintOn')} Enter`,
+                  ico: 'wrench',
+                  run: async () => {
+                    const next = !statusMap[pid].maintenance?.active;
+                    await api(`projects/${encodeURIComponent(pid)}/maintenance`, { method: 'POST', body: { active: next } });
+                    showToast(next ? t('maintOnToast') : t('maintOffToast'), next ? 'warn' : 'ok');
+                    route();
+                  },
+                },
+              ]
+            : []),
+        ]
+      : []),
     ...(meta?.projects?.find((x) => x.id === pid)?.hasEnvFile
       ? [{ cat: t('actionRun'), label: `${t('envEditor')} (${pid})`, ico: 'key', run: () => openEnvEditorModal(pid) }]
       : []),
@@ -831,6 +867,7 @@ function deployView(projectId, routeRunId, hdr) {
   const navLinks = h('div', { class: 'nav-links' });
   const navActions = h('div', { class: 'nav-actions' });
   const subnav = h('nav', { class: 'subnav' }, navLinks, navActions);
+  const maintSlot = h('div');
   const pendingSlot = h('div');
   const actionsBarSlot = h('div', { class: 'actions-bar', hidden: true });
   const archiveSlot = h('div');
@@ -906,7 +943,7 @@ function deployView(projectId, routeRunId, hdr) {
     chartsSplitter.hidden = !chartsDetails.open;
   });
 
-  const deployMain = h('div', { class: 'deploy-main' }, subnav, actionsBarSlot, pendingSlot, archiveSlot, summarySlot, pipeSlot, logView.el);
+  const deployMain = h('div', { class: 'deploy-main' }, subnav, actionsBarSlot, maintSlot, pendingSlot, archiveSlot, summarySlot, pipeSlot, logView.el);
   grid.append(deployMain, chartsSplitter, chartsDetails);
 
   let drawerExpanded = false;
@@ -1454,6 +1491,58 @@ function deployView(projectId, routeRunId, hdr) {
       await attachRun(targetRunId);
       renderSubnavLinks(p, logsList);
 
+      const isManual = !p.autoDeploy || Boolean(p.autoDeployPaused);
+      const maint = p.maintenance || {};
+      if (maint.active) {
+        maintSlot.replaceChildren(
+          h(
+            'div',
+            { class: 'maint-banner' },
+            h(
+              'div',
+              { class: 'maint-banner-info' },
+              h('i', { class: 'dot warn pulse' }),
+              h('strong', null, t('maintActiveBanner', maint.reason)),
+              maint.startedAt ? h('span', { class: 'muted small mono' }, fmtRelative(maint.startedAt)) : null,
+            ),
+            h(
+              'div',
+              { class: 'maint-banner-actions' },
+              h(
+                'a',
+                {
+                  class: 'btn ghost',
+                  href: `api/projects/${encodeURIComponent(projectId)}/maintenance/preview`,
+                  target: '_blank',
+                  rel: 'noopener noreferrer',
+                },
+                icon('externalLink', 'ico-sm'),
+                t('maintPreview'),
+              ),
+              h(
+                'button',
+                {
+                  class: 'btn',
+                  type: 'button',
+                  onclick: async () => {
+                    try {
+                      await api(`projects/${encodeURIComponent(projectId)}/maintenance`, { method: 'POST', body: { active: false } });
+                      showToast(t('maintOffToast'), 'ok');
+                      loadProject();
+                    } catch (err) {
+                      showToast(err.message, 'bad');
+                    }
+                  },
+                },
+                t('maintTurnOff'),
+              ),
+            ),
+          ),
+        );
+      } else {
+        maintSlot.replaceChildren();
+      }
+
       if (!busy && p.remote && p.deployed?.sha && p.remote !== p.deployed.sha) {
         api(`projects/${projectId}/pending`)
           .then((pend) => {
@@ -1461,6 +1550,8 @@ function deployView(projectId, routeRunId, hdr) {
               pendingSlot.replaceChildren(
                 pendingChangesBanner(pend, {
                   busy,
+                  manual: isManual,
+                  confirmDeploy: Boolean(p.confirmDeploy),
                   onDeploy: () => {
                     routeRunId = null;
                     act(`projects/${projectId}/deploy`, {}, t('deployStarted'));
@@ -1477,20 +1568,34 @@ function deployView(projectId, routeRunId, hdr) {
         pendingSlot.replaceChildren();
       }
 
-      const deployBtn = h(
-        'button',
-        {
-          class: 'btn primary',
-          type: 'button',
-          disabled: busy,
-          onclick: () => {
-            routeRunId = null;
-            act(`projects/${projectId}/deploy`, {}, t('deployStarted'));
-          },
-        },
-        icon('play', 'ico-sm'),
-        t('deployNow'),
-      );
+      const deployBtn = p.confirmDeploy && !busy
+        ? confirmButton({
+            label: isManual ? t('applyUpdate') : t('deployNow'),
+            question: t('confirmDeployQuestion'),
+            yes: t('confirmYes'),
+            no: t('confirmNo'),
+            key: 'deploy-confirm',
+            primary: true,
+            ico: 'play',
+            onConfirm: () => {
+              routeRunId = null;
+              act(`projects/${projectId}/deploy`, {}, t('deployStarted'));
+            },
+          })
+        : h(
+            'button',
+            {
+              class: 'btn primary',
+              type: 'button',
+              disabled: busy,
+              onclick: () => {
+                routeRunId = null;
+                act(`projects/${projectId}/deploy`, {}, t('deployStarted'));
+              },
+            },
+            icon('play', 'ico-sm'),
+            isManual ? t('applyUpdate') : t('deployNow'),
+          );
       const customDeployBtn =
         !busy && (p.plannedSteps?.length ?? 0) > 1
           ? h(
@@ -1522,26 +1627,103 @@ function deployView(projectId, routeRunId, hdr) {
             t('deployRef'),
           )
         : null;
-      const pauseBtn = p.autoDeploy
-        ? h(
-            'button',
-            {
-              class: `btn${p.autoDeployPaused ? ' is-paused' : ' ghost'}`,
-              type: 'button',
-              title: p.autoDeployPaused ? t('resumeAutoDeploy') : t('pauseAutoDeploy'),
-              onclick: async () => {
-                const next = !p.autoDeployPaused;
+      const setDeployMode = async (wantAuto) => {
+        if (wantAuto === !isManual) return;
+        try {
+          if (meta?.allowConfigEdit) {
+            await api(`projects/${encodeURIComponent(projectId)}/auto-deploy`, {
+              method: 'POST',
+              body: { enabled: wantAuto },
+            });
+          } else {
+            await api(`projects/${encodeURIComponent(projectId)}/pause`, {
+              method: 'POST',
+              body: { paused: !wantAuto },
+            });
+          }
+          showToast(wantAuto ? t('autoDeployEnabled') : t('autoDeployDisabled'), wantAuto ? 'ok' : 'warn');
+          loadProject();
+        } catch (err) {
+          showToast(err.message, 'bad');
+        }
+      };
+      const autoLocked = !meta?.allowConfigEdit && !p.autoDeploy;
+      const modeSwitch = h(
+        'div',
+        { class: 'mode-switch', role: 'group', 'aria-label': t('projAutoDeploy') },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: !isManual ? 'active' : '',
+            disabled: autoLocked,
+            title: autoLocked ? t('autoLockedHint') : t('projAutoDeploy'),
+            onclick: () => setDeployMode(true),
+          },
+          t('modeAuto'),
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: isManual ? 'active is-manual' : '',
+            title: t('manualBadge'),
+            onclick: () => setDeployMode(false),
+          },
+          t('modeManual'),
+        ),
+      );
+      const maintBtn = (maint.enabled || maint.active)
+        ? maint.active
+          ? h(
+              'button',
+              {
+                class: 'btn is-maint',
+                type: 'button',
+                title: t('maintTurnOff'),
+                onclick: async () => {
+                  try {
+                    await api(`projects/${encodeURIComponent(projectId)}/maintenance`, { method: 'POST', body: { active: false } });
+                    showToast(t('maintOffToast'), 'ok');
+                    loadProject();
+                  } catch (err) {
+                    showToast(err.message, 'bad');
+                  }
+                },
+              },
+              icon('wrench', 'ico-sm'),
+              t('maintBtn'),
+            )
+          : confirmButton({
+              label: t('maintBtn'),
+              question: t('confirmMaintOn'),
+              yes: t('confirmYes'),
+              no: t('confirmNo'),
+              key: 'maint-on',
+              ico: 'wrench',
+              cls: 'ghost',
+              onConfirm: async () => {
                 try {
-                  await api(`projects/${projectId}/pause`, { method: 'POST', body: { paused: next } });
-                  showToast(next ? t('autoDeployPaused') : t('autoDeployResumed'), next ? 'warn' : 'ok');
+                  await api(`projects/${encodeURIComponent(projectId)}/maintenance`, { method: 'POST', body: { active: true } });
+                  showToast(t('maintOnToast'), 'warn');
                   loadProject();
                 } catch (err) {
                   showToast(err.message, 'bad');
                 }
               },
+            })
+        : null;
+      const maintNginxBtn = maint.enabled
+        ? h(
+            'button',
+            {
+              class: 'btn ghost icon-only',
+              type: 'button',
+              title: t('maintNginxBtn'),
+              'aria-label': t('maintNginxBtn'),
+              onclick: () => openNginxSnippetModal(projectId),
             },
-            icon(p.autoDeployPaused ? 'pause' : 'play', 'ico-sm'),
-            p.autoDeployPaused ? t('pausedBadge') : t('pauseAutoDeploy'),
+            icon('code', 'ico-sm'),
           )
         : null;
       const actionButtons = (p.actions ?? []).map((a) => {
@@ -1705,7 +1887,7 @@ function deployView(projectId, routeRunId, hdr) {
           )
         : null;
       navActions.replaceChildren(
-        ...[deployBtn, refDeployBtn, customDeployBtn, pauseBtn, envBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn, notifyBtn].filter(Boolean),
+        ...[deployBtn, refDeployBtn, customDeployBtn, modeSwitch, maintBtn, maintNginxBtn, envBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn, notifyBtn].filter(Boolean),
       );
       if (actionButtons.length > 0) {
         actionsBarSlot.hidden = false;
@@ -3726,9 +3908,223 @@ function settingsView(hdr) {
           'div',
           { class: 'prefs-row' },
           h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.autoDeploy !== false, onchange: (e) => { p.autoDeploy = e.target.checked; } }), t('projAutoDeploy')),
+          h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.confirmDeploy === true, onchange: (e) => { p.confirmDeploy = e.target.checked; } }), t('confirmDeployLabel')),
           h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.submodules === true, onchange: (e) => { p.submodules = e.target.checked; } }), t('submodulesLabel')),
           h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.allowEnvEdit !== false, onchange: (e) => { p.allowEnvEdit = e.target.checked; } }), t('allowEnvEditLabel')),
         ),
+        (() => {
+          const maintBody = h('div', { class: 'form-sub-body' });
+          const drawMaint = () => {
+            const rawM = p.maintenance === true ? { enabled: true } : (p.maintenance && typeof p.maintenance === 'object' ? p.maintenance : null);
+            const m = rawM || { enabled: false };
+            const ensureObj = () => {
+              if (!p.maintenance || typeof p.maintenance !== 'object') {
+                p.maintenance = { enabled: Boolean(p.maintenance) };
+              }
+              return p.maintenance;
+            };
+            const source = m.htmlFile ? 'file' : 'default';
+            const whenVal = m.when || (strat === 'releases' ? 'activate' : 'deploy');
+            const buildPreviewUrl = () => {
+              const cur = p.maintenance && typeof p.maintenance === 'object' ? p.maintenance : {};
+              const qs = new URLSearchParams();
+              if (cur.htmlFile) qs.set('htmlFile', cur.htmlFile);
+              else qs.set('htmlFile', '');
+              if (cur.title) qs.set('title', cur.title);
+              if (cur.message) qs.set('message', cur.message);
+              if (cur.retryAfterSec) qs.set('retryAfterSec', String(cur.retryAfterSec));
+              if (cur.dir) qs.set('dir', cur.dir);
+              return `api/projects/${encodeURIComponent(p.id || 'preview')}/maintenance/preview?${qs.toString()}`;
+            };
+            const toggleCheck = h(
+              'label',
+              { class: 'form-check' },
+              h('input', {
+                type: 'checkbox',
+                checked: m.enabled === true,
+                onchange: (e) => {
+                  const obj = ensureObj();
+                  obj.enabled = e.target.checked;
+                  drawMaint();
+                },
+              }),
+              t('maintEnabled'),
+            );
+            if (!m.enabled) {
+              maintBody.replaceChildren(toggleCheck);
+              return;
+            }
+            maintBody.replaceChildren(
+              toggleCheck,
+              h(
+                'div',
+                { class: 'form-grid' },
+                h(
+                  'div',
+                  { class: 'form-row' },
+                  h('label', null, t('maintWhen')),
+                  h(
+                    'select',
+                    {
+                      value: whenVal,
+                      onchange: (e) => {
+                        ensureObj().when = e.target.value;
+                      },
+                    },
+                    h('option', { value: 'activate', selected: whenVal === 'activate' }, t('maintWhenActivate')),
+                    h('option', { value: 'deploy', selected: whenVal === 'deploy' }, t('maintWhenDeploy')),
+                  ),
+                ),
+                h(
+                  'div',
+                  { class: 'form-row' },
+                  h('label', null, t('maintSource')),
+                  h(
+                    'select',
+                    {
+                      value: source,
+                      onchange: (e) => {
+                        const obj = ensureObj();
+                        if (e.target.value === 'file') obj.htmlFile = obj.htmlFile || 'public/maintenance.html';
+                        else delete obj.htmlFile;
+                        drawMaint();
+                      },
+                    },
+                    h('option', { value: 'default', selected: source === 'default' }, t('maintSourceDefault')),
+                    h('option', { value: 'file', selected: source === 'file' }, t('maintSourceFile')),
+                  ),
+                ),
+                source === 'file'
+                  ? h(
+                      'div',
+                      { class: 'form-row span-2' },
+                      h('label', null, t('maintHtmlFile'), helpTip(t('maintHtmlFileHint'))),
+                      h('input', {
+                        type: 'text',
+                        value: m.htmlFile || '',
+                        placeholder: 'public/maintenance.html',
+                        oninput: (e) => {
+                          const obj = ensureObj();
+                          const v = e.target.value.trim();
+                          if (v) obj.htmlFile = v;
+                          else delete obj.htmlFile;
+                        },
+                      }),
+                    )
+                  : h(
+                      'div',
+                      { class: 'form-row' },
+                      h('label', null, t('maintTitle')),
+                      h('input', {
+                        type: 'text',
+                        value: m.title || '',
+                        placeholder: 'Идёт обновление',
+                        oninput: (e) => {
+                          const obj = ensureObj();
+                          if (e.target.value.trim()) obj.title = e.target.value;
+                          else delete obj.title;
+                        },
+                      }),
+                    ),
+                source === 'default'
+                  ? h(
+                      'div',
+                      { class: 'form-row' },
+                      h('label', null, t('maintRetryAfter')),
+                      h('input', {
+                        type: 'number',
+                        min: '5',
+                        max: '3600',
+                        value: String(m.retryAfterSec ?? 30),
+                        oninput: (e) => {
+                          ensureObj().retryAfterSec = Math.max(5, Math.min(3600, Number(e.target.value) || 30));
+                        },
+                      }),
+                    )
+                  : null,
+                source === 'default'
+                  ? h(
+                      'div',
+                      { class: 'form-row span-2' },
+                      h('label', null, t('maintMessage')),
+                      h('input', {
+                        type: 'text',
+                        value: m.message || '',
+                        placeholder: 'Технические работы, скоро вернёмся…',
+                        oninput: (e) => {
+                          const obj = ensureObj();
+                          if (e.target.value.trim()) obj.message = e.target.value;
+                          else delete obj.message;
+                        },
+                      }),
+                    )
+                  : null,
+                h(
+                  'div',
+                  { class: 'form-row span-2' },
+                  h('label', null, t('maintDir')),
+                  h('input', {
+                    type: 'text',
+                    value: m.dir || '',
+                    placeholder: '/var/lib/deployed/maintenance',
+                    oninput: (e) => {
+                      const obj = ensureObj();
+                      const v = e.target.value.trim();
+                      if (v) obj.dir = v;
+                      else delete obj.dir;
+                    },
+                  }),
+                ),
+              ),
+              h(
+                'div',
+                { class: 'prefs-row' },
+                h(
+                  'label',
+                  { class: 'form-check' },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: m.keepOnFail === true,
+                    onchange: (e) => {
+                      ensureObj().keepOnFail = e.target.checked;
+                    },
+                  }),
+                  t('maintKeepOnFail'),
+                ),
+                p.id
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'btn ghost',
+                        onclick: () => window.open(buildPreviewUrl(), '_blank', 'noopener,noreferrer'),
+                      },
+                      icon('externalLink', 'ico-sm'),
+                      t('maintPreview'),
+                    )
+                  : null,
+                p.id
+                  ? h(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'btn ghost',
+                        onclick: () => {
+                          const cur = p.maintenance && typeof p.maintenance === 'object' ? p.maintenance : {};
+                          openNginxSnippetModal(p.id, { dir: cur.dir, retryAfterSec: cur.retryAfterSec });
+                        },
+                      },
+                      icon('code', 'ico-sm'),
+                      t('maintNginxBtn'),
+                    )
+                  : null,
+              ),
+            );
+          };
+          drawMaint();
+          const mCount = p.maintenance === true || p.maintenance?.enabled ? 1 : 0;
+          return subSection(t('maintSection'), mCount, maintBody);
+        })(),
         preBox,
         stepsBox,
         postBox,
@@ -4276,6 +4672,56 @@ function openDeployRefModal(projectId, onDeploy = null) {
     })
     .catch((err) => {
       listEl.replaceChildren(h('p', { class: 'toast-error' }, err.message));
+    });
+}
+
+function openNginxSnippetModal(projectId, overrides = null) {
+  const existing = document.querySelector('.modal-backdrop.nginx-modal');
+  if (existing) existing.remove();
+  const backdrop = h('div', { class: 'modal-backdrop nginx-modal' });
+  const close = () => backdrop.remove();
+  const bodyEl = h('div', { class: 'modal-body' }, h('div', { class: 'muted small' }, 'Loading…'));
+  const modal = h(
+    'div',
+    { class: 'modal-box', onclick: (e) => e.stopPropagation() },
+    h(
+      'div',
+      { class: 'modal-head' },
+      h('strong', null, t('maintNginxTitle', projectId)),
+      h('button', { type: 'button', class: 'btn ghost icon-only', onclick: close }, icon('x', 'ico-sm')),
+    ),
+    bodyEl,
+  );
+  backdrop.append(modal);
+  backdrop.addEventListener('click', close);
+  document.body.append(backdrop);
+  const qs = new URLSearchParams();
+  if (overrides?.dir) qs.set('dir', overrides.dir);
+  if (overrides?.retryAfterSec) qs.set('retryAfterSec', String(overrides.retryAfterSec));
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  api(`projects/${encodeURIComponent(projectId)}/maintenance/nginx${query}`)
+    .then((res) => {
+      const snippet = res?.snippet || '';
+      const copyBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn primary',
+          onclick: () => {
+            navigator.clipboard?.writeText(snippet).then(() => showToast(t('copied'), 'ok')).catch(() => {});
+          },
+        },
+        icon('copy', 'ico-sm'),
+        t('copyLog'),
+      );
+      bodyEl.replaceChildren(
+        h('p', { class: 'muted small' }, t('maintNginxHint')),
+        h('pre', { class: 'nginx-snippet-pre mono' }, snippet),
+        h('div', { class: 'modal-foot' }, copyBtn),
+      );
+    })
+    .catch((err) => {
+      bodyEl.replaceChildren(h('div', { class: 'toast-error' }, err.message));
     });
 }
 
@@ -5089,7 +5535,8 @@ function overviewView(hdr) {
                 ? h('span', { class: 'mono', title: fmtDateTime(lastRun.finishedAt || lastRun.startedAt) }, fmtRelative(lastRun.finishedAt || lastRun.startedAt))
                 : null,
               lastDurSec != null ? h('span', { class: 'mono' }, `· ${fmtSec(lastDurSec)}`) : null,
-              p.autoDeployPaused ? h('span', { class: 'badge-mini badge-ref' }, icon('pause', 'ico-sm'), t('pausedBadge')) : null,
+              !p.autoDeploy || p.autoDeployPaused ? h('span', { class: 'badge-mini badge-ref' }, icon('pause', 'ico-sm'), t('modeManual')) : null,
+              p.maintenance?.active ? h('span', { class: 'badge-mini badge-ref' }, icon('wrench', 'ico-sm'), t('maintBadge')) : null,
               ahead ? h('span', { class: 'badge-mini badge-action' }, t('overviewAhead')) : null,
             ),
             p.deployed?.subject
@@ -5126,13 +5573,16 @@ function overviewView(hdr) {
                     icon('square', 'ico-sm'),
                     t('cancel'),
                   )
-                : h(
-                    'button',
-                    {
-                      type: 'button',
-                      class: 'btn primary',
-                      disabled: p.busy !== 'idle',
-                      onclick: async () => {
+                : p.confirmDeploy
+                  ? confirmButton({
+                      label: !p.autoDeploy || p.autoDeployPaused ? t('applyUpdate') : t('deployNow'),
+                      question: t('confirmDeployQuestion'),
+                      yes: t('confirmYes'),
+                      no: t('confirmNo'),
+                      key: `ov-deploy-${p.id}`,
+                      primary: true,
+                      ico: 'play',
+                      onConfirm: async () => {
                         try {
                           await api(`projects/${encodeURIComponent(p.id)}/deploy`, { method: 'POST', body: {} });
                           showToast(t('deployStarted'), 'ok');
@@ -5141,10 +5591,26 @@ function overviewView(hdr) {
                           showToast(err.message, 'bad');
                         }
                       },
-                    },
-                    icon('play', 'ico-sm'),
-                    t('deployNow'),
-                  ),
+                    })
+                  : h(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'btn primary',
+                        disabled: p.busy !== 'idle',
+                        onclick: async () => {
+                          try {
+                            await api(`projects/${encodeURIComponent(p.id)}/deploy`, { method: 'POST', body: {} });
+                            showToast(t('deployStarted'), 'ok');
+                            load();
+                          } catch (err) {
+                            showToast(err.message, 'bad');
+                          }
+                        },
+                      },
+                      icon('play', 'ico-sm'),
+                      !p.autoDeploy || p.autoDeployPaused ? t('applyUpdate') : t('deployNow'),
+                    ),
             ),
           );
         }),

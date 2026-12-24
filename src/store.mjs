@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, closeSync, openSync, readSync, statSync } from 'node:fs';
 import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 
 export const RUN_ID = /^\d{8}-\d{9}-[0-9a-f]{4}$/u;
 export const MAX_LOG_BYTES = 5 * 1024 * 1024;
@@ -100,9 +100,20 @@ export class Store {
     return join(this.#runs(id), `${runId}.log`);
   }
   async init(projects) {
-    await mkdir(this.dir, { recursive: true, mode: PRIVATE_DIR });
-    // A data folder that already exists keeps its old mode; tighten it so it is not left open.
-    await chmod(this.dir, PRIVATE_DIR).catch(() => {});
+    const absData = resolve(this.dir);
+    const hasLocalMaintenance = (projects ?? []).some((p) => {
+      if (!p?.maintenance?.enabled || !p.maintenance?.dir) return false;
+      const absMaint = resolve(p.maintenance.dir);
+      return absMaint === absData || absMaint.startsWith(absData + sep);
+    });
+    const dataMode = hasLocalMaintenance ? 0o711 : PRIVATE_DIR;
+    await mkdir(this.dir, { recursive: true, mode: dataMode });
+    // A data folder that already exists keeps its old mode; tighten it (0711 only when serving nginx maintenance files from it).
+    await chmod(this.dir, dataMode).catch(() => {});
+    if (hasLocalMaintenance) {
+      await mkdir(join(this.dir, 'projects'), { recursive: true, mode: PRIVATE_DIR });
+      await chmod(join(this.dir, 'projects'), PRIVATE_DIR).catch(() => {});
+    }
     for (const p of projects) await mkdir(this.#runs(p.id), { recursive: true, mode: PRIVATE_DIR });
   }
   readState(id) {

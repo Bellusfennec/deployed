@@ -1,11 +1,12 @@
 import { chmod, chown, copyFile, readFile, rename, stat, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { validateCron } from './cron.mjs';
 
 export const ID = /^[a-z0-9][a-z0-9-]{0,39}$/u;
 export const UNIT_NAME = /^[A-Za-z0-9@._:][A-Za-z0-9@._:-]*$/u;
 export const STRATEGIES = ['releases', 'command'];
 export const AUTO_ROLLBACK = ['onHealthFail', 'onStepFail', 'off'];
+export const MAINTENANCE_WHEN = ['deploy', 'activate'];
 export const THEMES = ['dark', 'light', 'auto'];
 export const LANGS = ['ru', 'en'];
 export const LOG_CLASSES = ['ok', 'bad', 'stage', 'noise'];
@@ -561,7 +562,56 @@ function normalizeFleet(raw, problems) {
   };
 }
 
-function project(raw, i, problems, abs) {
+function normalizeMaintenance(raw, strategy, where, problems, abs, defaultDir) {
+  const defaultWhen = strategy === 'releases' ? 'activate' : 'deploy';
+  const base = {
+    enabled: false,
+    when: defaultWhen,
+    htmlFile: null,
+    dir: defaultDir,
+    title: '',
+    message: '',
+    retryAfterSec: 30,
+    keepOnFail: false,
+  };
+  if (raw === undefined || raw === null || raw === false) return base;
+  if (raw === true) return { ...base, enabled: true };
+  if (!isObject(raw)) {
+    problems.push(`${where}: boolean or object`);
+    return base;
+  }
+  const when = raw.when ?? defaultWhen;
+  if (!MAINTENANCE_WHEN.includes(when)) {
+    problems.push(`${where}.when: one of ${MAINTENANCE_WHEN.join(', ')}`);
+  }
+  let htmlFile = null;
+  if (raw.htmlFile !== undefined && raw.htmlFile !== null && raw.htmlFile !== '') {
+    if (!isText(raw.htmlFile) || /[\u0000-\u001f]/u.test(raw.htmlFile)) {
+      problems.push(`${where}.htmlFile: must be a file path without control characters`);
+    } else {
+      htmlFile = raw.htmlFile.trim();
+    }
+  }
+  const dir = isText(raw.dir) ? abs(raw.dir.trim()) : defaultDir;
+  const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 120) : '';
+  const message = typeof raw.message === 'string' ? raw.message.trim().slice(0, 500) : '';
+  const retryAfterSec = raw.retryAfterSec ?? 30;
+  if (!Number.isInteger(retryAfterSec) || retryAfterSec < 5 || retryAfterSec > 3600) {
+    problems.push(`${where}.retryAfterSec: integer between 5 and 3600`);
+  }
+  return {
+    enabled: raw.enabled !== false,
+    when: MAINTENANCE_WHEN.includes(when) ? when : defaultWhen,
+    htmlFile,
+    dir,
+    title,
+    message,
+    retryAfterSec: Number.isInteger(retryAfterSec) && retryAfterSec >= 5 && retryAfterSec <= 3600 ? retryAfterSec : 30,
+    keepOnFail: raw.keepOnFail === true,
+  };
+}
+
+function project(raw, i, problems, abs, defaultMaintenanceDir) {
   const at = `projects[${i}]`;
   if (!isObject(raw)) {
     problems.push(`${at}: must be an object`);
@@ -597,6 +647,8 @@ function project(raw, i, problems, abs) {
     sshKey: isText(raw.sshKey) ? raw.sshKey : undefined,
     pollSeconds,
     autoDeploy: raw.autoDeploy !== false,
+    confirmDeploy: raw.confirmDeploy === true,
+    maintenance: normalizeMaintenance(raw.maintenance, strategy, `${at}.maintenance`, problems, abs, defaultMaintenanceDir),
     strategy,
     autoRollback,
     workdir: raw.workdir,
@@ -640,10 +692,12 @@ export function normalizeConfig(raw, baseDir = process.cwd()) {
     problems.push('auth.passwordHash: make one with `deployed hash-password` (or set "auth": false)');
   }
 
+  const dataDir = abs(raw.dataDir ?? 'data');
+  const defaultMaintenanceDir = join(dataDir, 'maintenance');
   if (!Array.isArray(raw.projects) || raw.projects.length === 0) {
     problems.push('projects: at least one project');
   }
-  const projects = (raw.projects ?? []).map((p, i) => project(p, i, problems, abs)).filter(Boolean);
+  const projects = (raw.projects ?? []).map((p, i) => project(p, i, problems, abs, defaultMaintenanceDir)).filter(Boolean);
   const ids = projects.map((p) => p.id);
   for (const id of new Set(ids.filter((id, i) => ids.indexOf(id) !== i))) {
     problems.push(`projects: duplicate id "${id}"`);
@@ -682,7 +736,7 @@ export function normalizeConfig(raw, baseDir = process.cwd()) {
     allowedHosts: allowedHosts?.map((h) => h.toLowerCase()),
     cookieSecure,
     trustProxy: raw.trustProxy ?? ['127.0.0.1', '::1', 'localhost'].includes(host),
-    dataDir: abs(raw.dataDir ?? 'data'),
+    dataDir,
     auth: { enabled: !authDisabled, passwordHash: authDisabled ? null : passwordHash },
     ui,
     monitor,

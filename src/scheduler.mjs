@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { buildEnv, execute, planSteps } from './pipeline.mjs';
 import { commitUrl, listRefs, previewPending, remoteHead } from './git.mjs';
+import { disableMaintenance, enableMaintenance, getMaintenanceStatus } from './maintenance.mjs';
 import { makeRedactor } from './redact.mjs';
 import { currentRelease, exists, releaseDir } from './release-fs.mjs';
 import { Run } from './run.mjs';
@@ -82,13 +83,21 @@ export class Scheduler {
 
   /** A run that was still going when the process died did not finish: say so instead of showing it as running. */
   async #recover(project) {
+    let recovered = false;
     for (const run of await this.store.listRuns(project.id, 50)) {
       if (run.status !== 'running' && run.status !== 'queued') continue;
+      recovered = true;
       run.status = 'failed';
       run.note = 'Interrupted: the deploy daemon stopped while this was running.';
       run.finishedAt = new Date().toISOString();
       for (const s of run.steps) if (s.status === 'running' || s.status === 'pending') s.status = 'skipped';
       await this.store.saveRun(run);
+    }
+    if (recovered) {
+      const maint = await getMaintenanceStatus(project);
+      if (maint.active && maint.reason === 'deploy') {
+        await disableMaintenance(project).catch(() => {});
+      }
     }
   }
 
@@ -152,6 +161,27 @@ export class Scheduler {
       pausedAt: state.pausedAt,
       pausedReason: state.pausedReason,
     };
+  }
+
+  /** Manually enables or disables the static HTML maintenance page for a project. */
+  async setMaintenance(id, active) {
+    const project = this.project(id);
+    if (active) {
+      const projectDir = project.strategy === 'releases'
+        ? (await currentRelease(project)) || project.release.dir
+        : project.workdir;
+      await enableMaintenance(project, {
+        reason: 'manual',
+        projectDir,
+        lang: this.config.ui?.lang ?? 'en',
+        dataDir: this.store.dir,
+        log: (line) => this.say(`${id}: ${line}`),
+      });
+    } else {
+      await disableMaintenance(project);
+    }
+    this.bus.emit('state', { project: id });
+    return getMaintenanceStatus(project);
   }
 
   #enqueue(project, request) {
@@ -230,6 +260,7 @@ export class Scheduler {
         fromStep: request.fromStep ?? 0,
         action: request.action ?? null,
         targetRef: request.ref ?? null,
+        lang: this.config.ui?.lang ?? 'en',
       });
     }
     await this.#record(project, run.data, state);
@@ -383,6 +414,7 @@ export class Scheduler {
     const [last] = await this.store.listRuns(id, 1);
     const queued = this.#queue.find((r) => r.project === id);
     const check = this.#checks.get(id);
+    const maintenance = await getMaintenanceStatus(project);
     return {
       id,
       name: project.name,
@@ -390,9 +422,11 @@ export class Scheduler {
       branch: project.branch,
       strategy: project.strategy,
       autoDeploy: project.autoDeploy,
+      confirmDeploy: Boolean(project.confirmDeploy),
       autoDeployPaused: Boolean(state.autoDeployPaused),
       pausedAt: state.pausedAt ?? null,
       pausedReason: state.pausedReason ?? '',
+      maintenance,
       hasEnvFile: Boolean(project.envFile && project.allowEnvEdit !== false),
       actions: (project.actions ?? []).map((a) => ({
         id: a.id,

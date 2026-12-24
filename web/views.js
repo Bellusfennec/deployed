@@ -107,7 +107,7 @@ export function helpTip(text, { below = false } = {}) {
   );
 }
 
-export function confirmButton({ label, question, yes, no, onConfirm, key, danger = false }) {
+export function confirmButton({ label, question, yes, no, onConfirm, key, danger = false, primary = false, ico = null, cls = '' }) {
   const holder = h('span', { class: 'confirm' });
   let timer = null;
   let busy = false;
@@ -139,7 +139,7 @@ export function confirmButton({ label, question, yes, no, onConfirm, key, danger
   const start = h(
     'button',
     {
-      class: `btn ${danger ? 'danger' : ''}`,
+      class: `btn${primary ? ' primary' : ''}${danger ? ' danger' : ''}${cls ? ` ${cls}` : ''}`,
       type: 'button',
       'data-key': key,
       onclick: () => {
@@ -178,6 +178,7 @@ export function confirmButton({ label, question, yes, no, onConfirm, key, danger
         document.addEventListener('keydown', onKey, true);
       },
     },
+    ico ? icon(ico, 'ico-sm') : null,
     label,
   );
   holder.append(start);
@@ -1154,24 +1155,45 @@ export function deploySummaryCard(run, analysis, { onRetry, onRetryFromStep, onS
   );
 }
 
-export function pendingChangesBanner(pending, { busy = false, onDeploy, onCustomDeploy } = {}) {
+export function pendingChangesBanner(pending, { busy = false, manual = false, confirmDeploy = false, onDeploy, onCustomDeploy } = {}) {
   if (!pending?.ahead) return null;
   const commits = pending.commits ?? [];
   const count = pending.count || commits.length || 1;
   const shown = commits.slice(0, 5);
   const rest = Math.max(0, count - shown.length);
 
+  const deployControl = !onDeploy
+    ? null
+    : confirmDeploy && !busy
+      ? confirmButton({
+          label: manual ? t('applyUpdate') : t('deployNow'),
+          question: t('confirmDeployQuestion'),
+          yes: t('confirmYes'),
+          no: t('confirmNo'),
+          key: 'pending-deploy-confirm',
+          primary: true,
+          ico: 'play',
+          onConfirm: onDeploy,
+        })
+      : h(
+          'button',
+          { type: 'button', class: 'btn primary', disabled: busy, onclick: onDeploy },
+          icon('play', 'ico-sm'),
+          manual ? t('applyUpdate') : t('deployNow'),
+        );
+
   return h(
     'div',
-    { class: 'pending-banner' },
+    { class: `pending-banner${manual ? ' is-manual' : ''}` },
     h(
       'div',
       { class: 'pending-head' },
       h(
         'div',
         { class: 'pending-title' },
-        h('i', { class: 'dot ok pulse' }),
+        h('i', { class: `dot ${manual ? 'warn' : 'ok'} pulse` }),
         h('strong', null, t('pendingTitle', count)),
+        manual ? h('span', { class: 'badge-mini badge-ref' }, t('manualBadge')) : null,
         pending.files > 0
           ? h(
               'span',
@@ -1188,9 +1210,7 @@ export function pendingChangesBanner(pending, { busy = false, onDeploy, onCustom
         onCustomDeploy
           ? h('button', { type: 'button', class: 'btn', disabled: busy, onclick: onCustomDeploy }, icon('sliders', 'ico-sm'), t('customDeploy'))
           : null,
-        onDeploy
-          ? h('button', { type: 'button', class: 'btn primary', disabled: busy, onclick: onDeploy }, icon('play', 'ico-sm'), t('deployNow'))
-          : null,
+        deployControl,
       ),
     ),
     shown.length

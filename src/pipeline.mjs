@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { parseEnvFile } from './config.mjs';
 import { checkoutRelease, commitInfo, commitRangeStats, currentHead, git, resolveRemoteRef, sshCommand, syncWorkdir, updateMirror } from './git.mjs';
 import { waitHealthy } from './health.mjs';
+import { disableMaintenance, enableMaintenance, getMaintenanceStatus } from './maintenance.mjs';
 import { secretValues } from './redact.mjs';
 import {
   currentRelease,
@@ -92,14 +93,68 @@ export function planSteps(project, kind, { action = null } = {}) {
 }
 
 class Execution {
-  constructor({ run, project, store, signal, env, previousSha = null, skipSteps = [], fromStep = 0, action = null, targetRef = null }) {
-    Object.assign(this, { run, project, store, signal, env, previousSha, action, targetRef });
+  constructor({ run, project, store, signal, env, previousSha = null, skipSteps = [], fromStep = 0, action = null, targetRef = null, lang = 'en' }) {
+    Object.assign(this, { run, project, store, signal, env, previousSha, action, targetRef, lang });
     this.skipSteps = new Set((skipSteps ?? []).map(String));
     this.fromStep = Number.isInteger(fromStep) && fromStep > 0 ? fromStep : 0;
     this.cursor = 0;
     this.base = null;
     this.release = null;
     this.softFailedSteps = [];
+    this.maintenanceEntered = false;
+    this.wasManualMaintenance = false;
+  }
+
+  async enterMaintenance(projectDir) {
+    if (!this.project.maintenance?.enabled || this.maintenanceEntered || this.wasManualMaintenance) return;
+    try {
+      const current = await getMaintenanceStatus(this.project);
+      if (current.active && current.reason === 'manual') {
+        this.wasManualMaintenance = true;
+        this.run.log('maintenance mode already enabled manually; keeping it active');
+        return;
+      }
+      await enableMaintenance(this.project, {
+        reason: 'deploy',
+        projectDir,
+        lang: this.lang,
+        dataDir: this.store?.dir ?? null,
+        log: (line) => this.run.log(line),
+      });
+      this.maintenanceEntered = true;
+      this.run.log(`maintenance mode enabled (${this.project.maintenance.when})`);
+    } catch (error) {
+      this.run.log(`warning: failed to enable maintenance mode: ${error.message}`);
+    }
+  }
+
+  async refreshMaintenanceHtml(projectDir) {
+    if (!this.maintenanceEntered || !this.project.maintenance?.htmlFile) return;
+    try {
+      await enableMaintenance(this.project, {
+        reason: 'deploy',
+        projectDir,
+        lang: this.lang,
+        dataDir: this.store?.dir ?? null,
+        log: (line) => this.run.log(line),
+      });
+    } catch (error) {
+      this.run.log(`warning: failed to refresh maintenance html: ${error.message}`);
+    }
+  }
+
+  async leaveMaintenance({ failed = false, rolledBack = false, cancelled = false } = {}) {
+    if (!this.maintenanceEntered || this.wasManualMaintenance) return;
+    if (failed && !cancelled && !rolledBack && this.project.maintenance?.keepOnFail) {
+      this.run.log('maintenance mode kept active (keepOnFail is enabled)');
+      return;
+    }
+    try {
+      await disableMaintenance(this.project);
+      this.run.log('maintenance mode disabled');
+    } catch (error) {
+      this.run.log(`warning: failed to disable maintenance mode: ${error.message}`);
+    }
   }
 
   checkCancel() {
@@ -201,6 +256,9 @@ class Execution {
   /** Points the link at `dir`, restarts and waits for health. */
   async activate(dir) {
     const { project } = this;
+    if (project.maintenance?.enabled && project.maintenance.when === 'activate') {
+      await this.enterMaintenance(dir);
+    }
     await this.step(async () => {
       this.run.log(`${linkPath(project)} -> ${dir}`);
       await switchLink(linkPath(project), dir);
@@ -240,6 +298,10 @@ class Execution {
   async deployReleases() {
     const { project, run, store } = this;
     await ensureReleasesDir(project);
+    const previous = await currentRelease(project);
+    if (project.maintenance?.enabled && project.maintenance.when === 'deploy') {
+      await this.enterMaintenance(previous || project.release.dir);
+    }
     let id;
     await this.step(async () => {
       const mirror = store.mirrorDir(project.id);
@@ -257,7 +319,6 @@ class Execution {
       id = releaseId(info.sha);
     });
     this.base = releaseDir(project, id);
-    const previous = await currentRelease(project);
     try {
       await this.step(async () => {
         await checkoutRelease(project, store.mirrorDir(project.id), this.base, run.data.sha);
@@ -266,6 +327,7 @@ class Execution {
         if (previous) this.env.DEPLOY_PREVIOUS_DIR = previous;
         run.data.release = { id, previous };
       });
+      await this.refreshMaintenanceHtml(this.base);
       for (const step of project.preDeploy ?? []) await this.userStep(step);
       for (const step of project.steps) await this.userStep(step);
       for (const step of project.postDeploy ?? []) await this.userStep(step);
@@ -283,6 +345,9 @@ class Execution {
   async deployCommand() {
     const { project, run } = this;
     this.base = project.workdir;
+    if (project.maintenance?.enabled && project.maintenance.when === 'deploy') {
+      await this.enterMaintenance(this.base);
+    }
     const lastGoodSha = (await currentHead(project, this.base)) ?? this.previousSha;
     if (this.fromStep > 0 && lastGoodSha && (await exists(join(this.base, '.git')))) {
       await this.run.stepSkipped(this.cursor++, 'skipped (retry from later step)');
@@ -309,9 +374,26 @@ class Execution {
     }
     try {
       for (const step of project.preDeploy ?? []) await this.userStep(step);
-      for (const step of project.steps) await this.userStep(step);
+      const mainSteps = project.steps ?? [];
+      for (let i = 0; i < mainSteps.length; i += 1) {
+        if (
+          project.maintenance?.enabled &&
+          project.maintenance.when === 'activate' &&
+          (project.postDeploy?.length ?? 0) === 0 &&
+          i === mainSteps.length - 1
+        ) {
+          await this.enterMaintenance(this.base);
+        }
+        await this.userStep(mainSteps[i]);
+      }
+      if (project.maintenance?.enabled && project.maintenance.when === 'activate' && (project.postDeploy?.length ?? 0) > 0) {
+        await this.enterMaintenance(this.base);
+      }
       for (const step of project.postDeploy ?? []) await this.userStep(step);
       if (project.release.health) {
+        if (project.maintenance?.enabled && project.maintenance.when === 'activate') {
+          await this.enterMaintenance(this.base);
+        }
         if (this.skipSteps.has('Health check')) {
           await this.run.stepSkipped(this.cursor++, 'skipped by user');
         } else {
@@ -401,13 +483,17 @@ const METHODS = {
  * Carries out a planned run to its end and records the outcome on it. It never throws:
  * a failure, a cancel or a crash all end as a finished run with a note.
  */
-export async function execute({ run, project, store, signal, env, previousSha = null, skipSteps = [], fromStep = 0, action = null, targetRef = null }) {
+export async function execute({ run, project, store, signal, env, previousSha = null, skipSteps = [], fromStep = 0, action = null, targetRef = null, lang = 'en' }) {
   for (const s of planSteps(project, run.data.kind, { action })) run.addStep(s.name, s.key);
-  const x = new Execution({ run, project, store, signal, env, previousSha, skipSteps, fromStep, action, targetRef });
+  const x = new Execution({ run, project, store, signal, env, previousSha, skipSteps, fromStep, action, targetRef, lang });
+  let failed = false;
+  let rolledBack = false;
+  let cancelled = false;
   try {
     await run.begin();
     await x[METHODS[run.data.kind][project.strategy]]();
     if (x.softFailedSteps.length > 0) {
+      failed = true;
       const msg = `failed steps: ${x.softFailedSteps.join(', ')}`;
       run.log(`FAILED: ${msg}`);
       await run.finish('failed', msg);
@@ -415,14 +501,19 @@ export async function execute({ run, project, store, signal, env, previousSha = 
       await run.finish('success');
     }
   } catch (error) {
+    failed = true;
+    rolledBack = Boolean(error.rolledBackTo);
     const rolled = error.rolledBackTo ? ` Went back to ${error.rolledBackTo.split(/[\\/]/u).pop()}.` : '';
     if (error instanceof Cancelled) {
+      cancelled = true;
       run.log('cancelled');
       await run.finish('cancelled', `Cancelled.${rolled}`);
     } else {
       run.log(`FAILED: ${error.message}`);
       await run.finish('failed', `${error.message}.${rolled}`.replace(/\.\./gu, '.'));
     }
+  } finally {
+    await x.leaveMaintenance({ failed, rolledBack, cancelled });
   }
   return run.data;
 }
