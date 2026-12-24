@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { buildEnv, execute, planSteps } from './pipeline.mjs';
 import { commitUrl, listRefs, previewPending, remoteHead } from './git.mjs';
-import { disableMaintenance, enableMaintenance, getMaintenanceStatus } from './maintenance.mjs';
+import { autoConnectNginx, disableMaintenance, enableMaintenance, getMaintenanceStatus } from './maintenance.mjs';
 import { makeRedactor } from './redact.mjs';
 import { currentRelease, exists, releaseDir } from './release-fs.mjs';
 import { Run } from './run.mjs';
@@ -177,6 +177,7 @@ export class Scheduler {
         dataDir: this.store.dir,
         log: (line) => this.say(`${id}: ${line}`),
       });
+      await autoConnectNginx(project, { dataDir: this.store.dir, log: (line) => this.say(`${id}: ${line}`) });
     } else {
       await disableMaintenance(project);
     }

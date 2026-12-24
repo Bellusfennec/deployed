@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { parseEnvFile } from './config.mjs';
 import { checkoutRelease, commitInfo, commitRangeStats, currentHead, git, resolveRemoteRef, sshCommand, syncWorkdir, updateMirror } from './git.mjs';
 import { waitHealthy } from './health.mjs';
-import { disableMaintenance, enableMaintenance, getMaintenanceStatus } from './maintenance.mjs';
+import { autoConnectNginx, disableMaintenance, enableMaintenance, getMaintenanceStatus } from './maintenance.mjs';
 import { secretValues } from './redact.mjs';
 import {
   currentRelease,
@@ -123,6 +123,7 @@ class Execution {
       });
       this.maintenanceEntered = true;
       this.run.log(`maintenance mode enabled (${this.project.maintenance.when})`);
+      await autoConnectNginx(this.project, { dataDir: this.store?.dir ?? null, log: (line) => this.run.log(line) });
     } catch (error) {
       this.run.log(`warning: failed to enable maintenance mode: ${error.message}`);
     }

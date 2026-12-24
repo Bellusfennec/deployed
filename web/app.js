@@ -1505,6 +1505,7 @@ function deployView(projectId, routeRunId, hdr) {
               h('strong', null, t('maintActiveBanner', maint.reason)),
               maint.startedAt ? h('span', { class: 'muted small mono' }, fmtRelative(maint.startedAt)) : null,
             ),
+            maintNginxStatus(projectId, { dir: maint.dir, retryAfterSec: maint.retryAfterSec }),
             h(
               'div',
               { class: 'maint-banner-actions' },
@@ -3956,6 +3957,7 @@ function settingsView(hdr) {
             }
             maintBody.replaceChildren(
               toggleCheck,
+              p.id ? maintNginxStatus(p.id, { dir: m.dir, retryAfterSec: m.retryAfterSec }) : null,
               h(
                 'div',
                 { class: 'form-grid' },
@@ -4802,6 +4804,69 @@ function openNginxSnippetModal(projectId, overrides = null) {
       });
   };
   loadNginxModal();
+}
+
+/** One-line nginx status for the maintenance page with a one-click fix; loads itself. */
+function maintNginxStatus(projectId, overrides = {}, onChange = () => {}) {
+  const box = h('div', { class: 'maint-nginx-status small', style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', margin: '6px 0' } });
+  const qs = new URLSearchParams();
+  if (overrides?.dir) qs.set('dir', overrides.dir);
+  if (overrides?.retryAfterSec) qs.set('retryAfterSec', String(overrides.retryAfterSec));
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  const details = () => openNginxSnippetModal(projectId, overrides);
+  const load = async () => {
+    box.replaceChildren(h('span', { class: 'muted' }, '…'));
+    try {
+      const res = await api(`projects/${encodeURIComponent(projectId)}/maintenance/nginx${query}`);
+      const configs = Array.isArray(res?.configs) ? res.configs : [];
+      if (configs.some((c) => c.installed)) {
+        box.replaceChildren(
+          h('i', { class: 'dot ok' }),
+          h('span', null, t('maintNginxOk')),
+          h('button', { type: 'button', class: 'btn ghost', onclick: details }, icon('code', 'ico-sm'), t('maintNginxBtn')),
+        );
+        return;
+      }
+      const pick = configs.find((c) => c.recommended) || configs[0];
+      const connectBtn = pick
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn primary',
+              onclick: async (e) => {
+                const btn = e.currentTarget;
+                btn.disabled = true;
+                btn.textContent = t('maintNginxConnecting');
+                try {
+                  await api(`projects/${encodeURIComponent(projectId)}/maintenance/nginx/apply`, {
+                    method: 'POST',
+                    body: { configPath: pick.path, ...(overrides?.dir ? { dir: overrides.dir } : {}), ...(overrides?.retryAfterSec ? { retryAfterSec: overrides.retryAfterSec } : {}) },
+                  });
+                  showToast(t('maintNginxApplied'), 'ok');
+                  await load();
+                  onChange();
+                } catch (err) {
+                  showToast(err.message, 'bad');
+                  await load();
+                }
+              },
+            },
+            t('maintNginxApply'),
+          )
+        : null;
+      box.replaceChildren(
+        h('i', { class: 'dot warn' }),
+        h('span', null, configs.length ? t('maintNginxMissing') : t('maintNginxMissingNone')),
+        connectBtn,
+        h('button', { type: 'button', class: 'btn ghost', onclick: details }, icon('code', 'ico-sm'), t('maintNginxBtn')),
+      );
+    } catch (err) {
+      box.replaceChildren(h('span', { class: 'muted' }, err.message));
+    }
+  };
+  load();
+  return box;
 }
 
 function openEnvEditorModal(projectId) {

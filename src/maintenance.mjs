@@ -642,6 +642,32 @@ export async function discoverNginxConfigs(
   return configs.map(({ _score, ...rest }) => rest);
 }
 
+/**
+ * Best-effort, never throws: makes sure nginx serves the maintenance page for this project.
+ * Connects automatically when there is exactly one obvious site config (or a clearly best match).
+ */
+export async function autoConnectNginx(project, { dataDir = null, log = () => {}, dirs, runExec } = {}) {
+  try {
+    const configs = await discoverNginxConfigs(project, { dirs });
+    if (configs.some((c) => c.installed)) return { connected: true, changed: false };
+    if (configs.length === 0) {
+      log('nginx: no site config with "location /" found, so the site will not show the maintenance page. Connect it in Settings, maintenance, "nginx".');
+      return { connected: false, reason: 'none' };
+    }
+    const pick = configs.find((c) => c.recommended) ?? (configs.length === 1 ? configs[0] : null);
+    if (!pick) {
+      log('nginx: several site configs found, pick one in Settings, maintenance, "nginx" to show the maintenance page.');
+      return { connected: false, reason: 'ambiguous' };
+    }
+    await applyMaintenanceToNginx(project, { configPath: pick.path, dataDir, ...(runExec ? { runExec } : {}) });
+    log(`nginx: maintenance page connected in ${pick.path}, nginx reloaded`);
+    return { connected: true, changed: true, configPath: pick.path };
+  } catch (error) {
+    log(`warning: could not connect the maintenance page to nginx: ${error.message}`);
+    return { connected: false, reason: 'error', error: error.message };
+  }
+}
+
 async function defaultRunExec(cmd, args) {
   const res = await execFileAsync(cmd, args, { timeout: 15_000 });
   return { stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
