@@ -21,6 +21,7 @@ import {
 } from '../src/maintenance.mjs';
 import { execute } from '../src/pipeline.mjs';
 import { Run } from '../src/run.mjs';
+import { runCommand } from '../src/runner.mjs';
 import { Scheduler } from '../src/scheduler.mjs';
 import { createApp } from '../src/server.mjs';
 import { Store } from '../src/store.mjs';
@@ -581,4 +582,18 @@ test('pipeline resolves relative step.cwd against project workdir', async () => 
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('runCommand reports a clear error when cwd does not exist', async () => {
+  const missingDir = join(tmpdir(), `deployed-missing-${Date.now()}`);
+  const lines = [];
+  const res = await runCommand({
+    command: 'echo hi',
+    cwd: missingDir,
+    env: { ...process.env },
+    timeoutMs: 5000,
+    onLine: (line) => lines.push(line),
+  });
+  assert.equal(res.code, 127);
+  assert.ok(lines.some((l) => l.includes(`working directory does not exist: ${missingDir}`)), lines.join('\n'));
 });

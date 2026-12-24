@@ -3648,7 +3648,7 @@ function settingsView(hdr) {
                 h('input', { type: 'text', value: s.name || '', placeholder: 'name', oninput: (e) => { s.name = e.target.value; } }),
                 h('input', { type: 'text', value: s.run || '', placeholder: 'command', oninput: (e) => { s.run = e.target.value; } }),
                 h('input', { type: 'number', min: '1', value: s.timeoutSec ?? '', placeholder: t('stepTimeout'), title: t('stepTimeout'), oninput: (e) => { const n = Number(e.target.value); if (n > 0) s.timeoutSec = n; else delete s.timeoutSec; } }),
-                h('input', { type: 'text', value: s.cwd || '', placeholder: t('stepCwd'), title: t('stepCwd'), oninput: (e) => { if (e.target.value.trim()) s.cwd = e.target.value.trim(); else delete s.cwd; } }),
+                h('input', { type: 'text', value: s.cwd || '', placeholder: t('stepCwd'), title: t('stepCwd'), autocomplete: 'off', 'data-lpignore': 'true', 'data-1p-ignore': 'true', oninput: (e) => { if (e.target.value.trim()) s.cwd = e.target.value.trim(); else delete s.cwd; } }),
                 h('label', { class: 'form-check', title: t('continueOnError') }, h('input', { type: 'checkbox', checked: s.continueOnError === true, onchange: (e) => { if (e.target.checked) s.continueOnError = true; else delete s.continueOnError; } }), 'soft'),
                 h('button', { type: 'button', class: 'btn ghost', disabled: sIdx === 0, onclick: () => { [list[sIdx - 1], list[sIdx]] = [list[sIdx], list[sIdx - 1]]; draw(); } }, '↑'),
                 h('button', { type: 'button', class: 'btn ghost', disabled: sIdx === list.length - 1, onclick: () => { [list[sIdx + 1], list[sIdx]] = [list[sIdx], list[sIdx + 1]]; draw(); } }, '↓'),
@@ -4375,7 +4375,7 @@ function settingsView(hdr) {
               h('div', { class: 'form-row' }, h('label', null, 'id'), h('input', { type: 'text', value: n.id || '', oninput: (e) => { n.id = e.target.value.trim(); } })),
               h('div', { class: 'form-row' }, h('label', null, t('actionLabel')), h('input', { type: 'text', value: n.name || '', oninput: (e) => { n.name = e.target.value; } })),
               h('div', { class: 'form-row span-2' }, h('label', null, t('nodeUrl')), h('input', { type: 'text', value: n.url || '', placeholder: 'https://deploy-eu.example.com', oninput: (e) => { n.url = e.target.value.trim(); } })),
-              h('div', { class: 'form-row' }, h('label', null, t('nodeToken')), h('input', { type: 'password', value: n.token || '', oninput: (e) => { if (e.target.value.trim()) n.token = e.target.value.trim(); else delete n.token; } })),
+              h('div', { class: 'form-row' }, h('label', null, t('nodeToken')), h('input', { type: 'password', value: n.token || '', autocomplete: 'new-password', 'data-lpignore': 'true', 'data-1p-ignore': 'true', oninput: (e) => { if (e.target.value.trim()) n.token = e.target.value.trim(); else delete n.token; } })),
               h('div', { class: 'form-row' }, h('label', null, t('nodeTags')), h('input', { type: 'text', value: Array.isArray(n.tags) ? n.tags.join(', ') : '', placeholder: 'prod, eu', oninput: (e) => { n.tags = e.target.value.split(',').map((s) => s.trim()).filter(Boolean); } })),
             ),
           );
@@ -4396,7 +4396,7 @@ function settingsView(hdr) {
       );
     };
     drawFleetNodes();
-    const fleetTokenIn = h('input', { type: 'password', value: fleetObj.apiToken || '', oninput: (e) => { if (e.target.value.trim()) fleetObj.apiToken = e.target.value.trim(); else delete fleetObj.apiToken; } });
+    const fleetTokenIn = h('input', { type: 'password', value: fleetObj.apiToken || '', autocomplete: 'new-password', 'data-lpignore': 'true', 'data-1p-ignore': 'true', oninput: (e) => { if (e.target.value.trim()) fleetObj.apiToken = e.target.value.trim(); else delete fleetObj.apiToken; } });
     const genTokenBtn = h(
       'button',
       {
@@ -4455,6 +4455,12 @@ function settingsView(hdr) {
     monitorCardEl = monitorCard;
     projectsWrapEl = h('div', { class: 'settings-pane' }, ...projCards, addProjBtn);
     formBody.replaceChildren(serverCard, monitorCard, projectsWrapEl, jobsCardEl, fleetCardEl);
+    for (const inp of formBody.querySelectorAll('input')) {
+      if (inp.type === 'checkbox' || inp.type === 'radio') continue;
+      inp.autocomplete = inp.type === 'password' ? 'new-password' : 'off';
+      inp.setAttribute('data-lpignore', 'true');
+      inp.setAttribute('data-1p-ignore', 'true');
+    }
     syncFormTabVisibility();
   }
 

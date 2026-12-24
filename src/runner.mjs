@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { cleanLine, LineSplitter } from './redact.mjs';
 
 const KILL_GRACE_MS = 5_000;
@@ -59,7 +60,13 @@ export function runCommand({ command, cwd, env, timeoutMs, signal, onLine }) {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       lines.forEach((l) => l.end());
-      if (spawnError) onLine(`could not start: ${spawnError.message}`);
+      if (spawnError) {
+        if (spawnError.code === 'ENOENT' && cwd && !existsSync(cwd)) {
+          onLine(`could not start: working directory does not exist: ${cwd}`);
+        } else {
+          onLine(`could not start: ${spawnError.message}${cwd ? ` (cwd: ${cwd})` : ''}`);
+        }
+      }
       resolve({ code: code ?? (spawnError ? 127 : null), signal: sig, timedOut, cancelled });
     };
     child.on('error', (error) => finish(null, null, error));
