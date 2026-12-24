@@ -59,10 +59,11 @@ function uptimeStrip(buckets) {
       height: 16,
       rx: 0.7,
     });
+    const pct = b.total > 0 ? Math.round((b.ok / b.total) * 100) : null;
     const title = svgEl('title', {}, [
       `${new Date(b.t0 * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} – `
       + `${new Date(b.t1 * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-      + (b.total > 0 ? ` · ${b.bad > 0 ? `${b.bad} err` : b.warn > 0 ? `${b.warn} warn` : '100%'}` : ' · no data'),
+      + (b.total > 0 ? ` · ${pct}% (${b.ok}/${b.total} ok${b.bad ? `, ${b.bad} err` : ''}${b.warn ? `, ${b.warn} warn` : ''})` : ' · no data'),
     ]);
     r.append(title);
     return r;
@@ -163,12 +164,17 @@ function render(data) {
 
   const services = (data.services || []).map((svc) => {
     const dotCls = svc.level === 'ok' ? 'ok' : svc.level === 'warn' ? 'warn' : svc.level === 'bad' ? 'bad' : 'muted';
+    const incCount = Array.isArray(svc.incidents) ? svc.incidents.length : 0;
     const metaRow = h(
       'div',
       { class: 'status-svc-metrics mono' },
       h('span', { text: `24h: ${svc.uptime24h != null ? `${svc.uptime24h}%` : '—'}` }),
       h('span', { text: `7d: ${svc.uptime7d != null ? `${svc.uptime7d}%` : '—'}` }),
       svc.latencyMs != null ? h('span', { text: `${svc.latencyMs}ms` }) : null,
+      h('span', {
+        class: incCount === 0 ? 'ok' : svc.incidents.some((i) => i.ongoing) ? 'bad' : 'warn',
+        text: `7d inc: ${incCount}`,
+      }),
     );
     const incList = Array.isArray(svc.incidents) && svc.incidents.length > 0
       ? h(

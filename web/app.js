@@ -1,5 +1,5 @@
 import { renderCharts, whoLineEl } from './charts.js';
-import { fmtDateTime, fmtNowTime, fmtRelative, fmtSec, getLang, getTimezone, setLang, setTimezone, t } from './i18n.js';
+import { fmtDateTime, fmtNowTime, fmtRelative, fmtSec, fmtTime, getLang, getTimezone, setLang, setTimezone, t } from './i18n.js';
 import { icon } from './icons.js';
 import { analyzeRunLog, computeRunProgress } from './log-analysis.js';
 import { createWowStage, renderMonitor } from './monitor.js';
@@ -9,6 +9,7 @@ import {
   confirmButton,
   deployProgressCard,
   deploySummaryCard,
+  ensureChartTooltip,
   h,
   helpTip,
   historyTable,
@@ -4845,18 +4846,20 @@ function openDiskModal() {
 }
 
 function overviewView(hdr) {
+  ensureChartTooltip();
   const kpiEl = h('div', { class: 'overview-kpis' });
   const gridEl = h('div', { class: 'overview-grid' });
+  const activityEl = h('section', { class: 'overview-activity' });
   const topBar = h(
     'div',
     { class: 'mon-ctrl' },
     h('strong', { class: 'k-ico' }, icon('layout', 'ico-sm'), t('overviewTitle')),
   );
-  const root = h('main', { class: 'scroll' }, topBar, kpiEl, gridEl);
+  const root = h('main', { class: 'scroll' }, topBar, kpiEl, gridEl, activityEl);
   let timer = null;
   let destroyed = false;
 
-  const miniUptimeStrip = (buckets) => {
+  const miniUptimeStrip = (buckets, deploys, projectId) => {
     const ns = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(ns, 'svg');
     svg.setAttribute('class', 'overview-strip');
@@ -4871,6 +4874,13 @@ function overviewView(hdr) {
         else if (b.bad > 0 || b.warn > 0) cls = 'u-warn';
         else cls = 'u-ok';
       }
+      const up = (b.ok || 0) + (b.bad || 0) + (b.warn || 0);
+      const pct = up ? `${Math.round((b.ok / up) * 100)}%` : '—';
+      const tip =
+        `${fmtTime(b.t0)}–${fmtTime(b.t1)} · ${pct}`
+        + (b.bad > 0 ? ` · err: ${b.bad}` : '')
+        + (b.ms_avg != null ? ` · avg ${b.ms_avg}ms (max ${b.ms_max}ms)` : '')
+        + (b.err ? ` · ${b.err}` : '');
       const r = document.createElementNS(ns, 'rect');
       r.setAttribute('class', cls);
       r.setAttribute('x', (i * w + w * 0.08).toFixed(2));
@@ -4878,8 +4888,37 @@ function overviewView(hdr) {
       r.setAttribute('width', String(Math.max(0.4, w * 0.84)));
       r.setAttribute('height', '12');
       r.setAttribute('rx', '0.6');
+      r.setAttribute('data-tip', tip);
       svg.append(r);
     });
+    const t0 = buckets[0].t0;
+    const t1 = buckets[buckets.length - 1].t1;
+    if (Array.isArray(deploys) && t1 > t0) {
+      for (const dep of deploys) {
+        if (!Number.isFinite(dep.ts) || dep.ts < t0 || dep.ts > t1) continue;
+        const x = ((dep.ts - t0) / (t1 - t0)) * 100;
+        const g = document.createElementNS(ns, 'g');
+        g.setAttribute('class', `deploy-marker ${dep.kind === 'rollback' ? 'dm-rollback' : dep.status === 'failed' ? 'dm-fail' : 'dm-ok'}`);
+        g.setAttribute('data-tip', `${fmtTime(dep.ts)} · ${t('deployMarkerTip', dep.kind, dep.sha, dep.subject, dep.author)}`);
+        const line = document.createElementNS(ns, 'line');
+        line.setAttribute('x1', x.toFixed(2));
+        line.setAttribute('y1', '0');
+        line.setAttribute('x2', x.toFixed(2));
+        line.setAttribute('y2', '14');
+        const hit = document.createElementNS(ns, 'rect');
+        hit.setAttribute('class', 'dm-hit');
+        hit.setAttribute('x', Math.max(0, x - 1.2).toFixed(2));
+        hit.setAttribute('y', '0');
+        hit.setAttribute('width', '2.4');
+        hit.setAttribute('height', '14');
+        g.append(line, hit);
+        g.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (dep.id) location.hash = `#/p/${projectId}/r/${dep.id}`;
+        });
+        svg.append(g);
+      }
+    }
     return svg;
   };
 
@@ -4887,11 +4926,10 @@ function overviewView(hdr) {
     if (destroyed) return;
     try {
       const projects = await api('projects');
-      const monDatas = await Promise.all(
-        projects.map((p) =>
-          api(`monitor/data?project=${encodeURIComponent(p.id)}&range=24h`).catch(() => null),
-        ),
-      );
+      const [monDatas, details] = await Promise.all([
+        Promise.all(projects.map((p) => api(`monitor/data?project=${encodeURIComponent(p.id)}&range=24h`).catch(() => null))),
+        Promise.all(projects.map((p) => api(`projects/${encodeURIComponent(p.id)}`).catch(() => null))),
+      ]);
       hdr.setConnState('online');
 
       const host = monDatas.find((m) => m?.host)?.host || {};
@@ -4963,6 +5001,13 @@ function overviewView(hdr) {
           const latencyMs = lastApp?.ms ?? [...(md?.checks || [])].reverse().find((c) => c.ok && c.ms != null)?.ms ?? null;
           const uptime24 = lastApp?.uptime ?? null;
           const buckets = lastApp ? md?.series?.[lastApp.id] : null;
+          const avgMs = (() => {
+            if (!Array.isArray(buckets)) return null;
+            const vals = buckets.map((b) => b.ms_avg).filter((v) => v != null && Number.isFinite(v));
+            return vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+          })();
+          const inc24 = Array.isArray(md?.incidents) ? md.incidents.filter((x) => !x.is_deploy).length : 0;
+          const failingDeps = (md?.checks || []).filter((c) => c.group === 'local' && (c.state === 'bad' || c.state === 'warn'));
           const tls = md?.tls;
           const ahead = Boolean(p.remote && p.deployed?.sha && p.remote !== p.deployed.sha);
           const lastRun = p.lastRun;
@@ -4970,6 +5015,27 @@ function overviewView(hdr) {
             lastRun?.startedAt && lastRun?.finishedAt
               ? Math.max(0, Math.round((new Date(lastRun.finishedAt) - new Date(lastRun.startedAt)) / 1000))
               : null;
+
+          const chainNodes = [];
+          appChain.forEach((c, cIdx) => {
+            if (cIdx > 0) chainNodes.push(h('span', { class: 'overview-arrow' }, '→'));
+            const cCls = c.state === 'ok' ? 'ok' : c.state === 'warn' ? 'warn' : c.state === 'bad' ? 'bad' : 'muted';
+            const isUnit = c.type === 'systemd' || /\.service$/u.test(String(c.target || ''));
+            const hopInner = [
+              h('i', { class: `dot ${cCls}` }),
+              c.label,
+              c.ms != null ? h('span', { class: 'muted mono' }, `${c.ms}ms`) : null,
+            ];
+            if (isUnit) {
+              const uid = String(c.target || '').replace(/\.service$/u, '');
+              chainNodes.push(h('a', { class: `overview-hop ${cCls}`, href: `#/p/${p.id}/units/${encodeURIComponent(uid)}`, title: c.detail || c.target }, ...hopInner));
+            } else {
+              chainNodes.push(h('span', { class: `overview-hop ${cCls}`, title: c.detail || c.target }, ...hopInner));
+            }
+          });
+          for (const dep of failingDeps) {
+            chainNodes.push(h('span', { class: `overview-hop ${dep.state}`, title: dep.detail || dep.target }, h('i', { class: `dot ${dep.state}` }), dep.label));
+          }
 
           return h(
             'section',
@@ -4998,21 +5064,26 @@ function overviewView(hdr) {
                   : null,
               ),
             ),
-            buckets ? miniUptimeStrip(buckets) : null,
+            chainNodes.length ? h('div', { class: 'overview-chain' }, ...chainNodes) : null,
+            buckets ? miniUptimeStrip(buckets, md?.deploys, p.id) : null,
             md
               ? h(
                   'div',
                   { class: 'overview-diag' },
                   h('span', { class: `overview-diag-title ${monCls === 'bad' ? 'bad' : monCls === 'warn' ? 'warn' : 'muted'}`, title: diag.detail || diag.title || '' }, diag.title || '—'),
-                  uptime24 != null ? h('span', { class: `mono small ${uptime24 < 95 ? 'bad' : uptime24 < 99.5 ? 'warn' : 'ok'}` }, `24h: ${uptime24}%`) : null,
+                  h(
+                    'div',
+                    { class: 'overview-stats mono' },
+                    uptime24 != null ? h('span', { class: uptime24 < 95 ? 'bad' : uptime24 < 99.5 ? 'warn' : 'ok' }, `24h: ${uptime24}%`) : null,
+                    avgMs != null ? h('span', { class: 'muted' }, `avg ${avgMs}ms`) : null,
+                    h('span', { class: inc24 > 0 ? 'warn' : 'muted' }, inc24 > 0 ? t('overviewIncidentsCount', inc24) : t('overviewIncidentsNone')),
+                  ),
                 )
               : null,
             h(
               'div',
               { class: 'overview-deploy small muted' },
-              lastRun
-                ? h('span', { class: `pill ${lastRun.status}` }, lastRun.status)
-                : null,
+              lastRun ? h('span', { class: `pill ${lastRun.status}` }, lastRun.status) : null,
               h('span', { class: 'k-ico mono' }, icon('gitCommit', 'ico-sm'), p.deployed?.sha ? p.deployed.sha.slice(0, 7) : '—'),
               lastRun?.finishedAt || lastRun?.startedAt
                 ? h('span', { class: 'mono', title: fmtDateTime(lastRun.finishedAt || lastRun.startedAt) }, fmtRelative(lastRun.finishedAt || lastRun.startedAt))
@@ -5077,6 +5148,48 @@ function overviewView(hdr) {
             ),
           );
         }),
+      );
+
+      // Recent activity across all projects
+      const allRuns = [];
+      for (let i = 0; i < projects.length; i += 1) {
+        const p = projects[i];
+        for (const r of details[i]?.runs || []) {
+          allRuns.push({ ...r, projectName: p.name || p.id });
+        }
+      }
+      allRuns.sort((a, b) => new Date(b.startedAt || b.createdAt).getTime() - new Date(a.startedAt || a.createdAt).getTime());
+      const topRuns = allRuns.slice(0, 10);
+      activityEl.replaceChildren(
+        h('div', { class: 'overview-act-head' }, icon('history', 'ico-sm'), t('overviewRecentActivity')),
+        topRuns.length
+          ? h(
+              'div',
+              { class: 'overview-act-list' },
+              ...topRuns.map((r) => {
+                const dur = r.startedAt && r.finishedAt ? Math.max(0, Math.round((new Date(r.finishedAt) - new Date(r.startedAt)) / 1000)) : null;
+                return h(
+                  'a',
+                  { class: 'overview-act-row', href: `#/p/${r.project}/r/${r.id}` },
+                  h('span', { class: `pill ${r.status}` }, r.status),
+                  h('span', { class: 'badge-mini mono' }, r.projectName),
+                  r.kind === 'action'
+                    ? h('span', { class: 'badge-mini badge-action' }, icon('zap', 'ico-sm'), t('actionRun'))
+                    : r.sha
+                      ? h('span', { class: 'mono muted' }, r.sha.slice(0, 7))
+                      : null,
+                  h(
+                    'span',
+                    { class: 'overview-act-subj', title: `${r.subject || r.actionLabel || ''}${r.author ? ` · ${r.author}` : ''}` },
+                    r.subject || r.actionLabel || r.kind,
+                    r.author ? h('span', { class: 'muted' }, ` · ${r.author}`) : null,
+                  ),
+                  dur != null ? h('span', { class: 'mono muted small' }, fmtSec(dur)) : null,
+                  h('span', { class: 'mono muted small', title: fmtDateTime(r.startedAt || r.createdAt) }, fmtRelative(r.startedAt || r.createdAt)),
+                );
+              }),
+            )
+          : h('p', { class: 'muted small' }, t('overviewNoActivity')),
       );
     } catch (err) {
       if (err instanceof AuthError) return route();
