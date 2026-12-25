@@ -63,37 +63,20 @@ export function ensureChartTooltip() {
   tooltipInit = true;
   const tip = h('div', { class: 'chart-tip', hidden: true, 'aria-hidden': 'true' });
   document.body.append(tip);
-  let lastEl = null;
-  const hide = () => {
-    lastEl = null;
-    tip.hidden = true;
-  };
-  document.addEventListener('pointermove', (e) => {
-    const el = e.target?.closest?.('[data-tip]');
-    if (!el) {
-      if (lastEl) hide();
-      return;
-    }
+  let lastEl = null, touchEl = null, lastPtr = 'mouse';
+  const hide = () => { lastEl = touchEl = null; tip.hidden = true; };
+  const showTip = (el, x, y) => {
     const text = el.getAttribute('data-tip');
-    if (!text) {
-      hide();
-      return;
-    }
-    if (el !== lastEl) {
-      lastEl = el;
-      tip.textContent = text;
-    }
+    if (!text) return hide();
+    if (el !== lastEl) { lastEl = el; tip.textContent = text; }
     tip.hidden = false;
-    const pad = 12;
-    const w = tip.offsetWidth || 160;
-    const hh = tip.offsetHeight || 28;
-    let x = e.clientX + pad;
-    let y = e.clientY + pad;
-    if (x + w + 8 > window.innerWidth) x = Math.max(8, e.clientX - w - pad);
-    if (y + hh + 8 > window.innerHeight) y = Math.max(8, e.clientY - hh - pad);
-    tip.style.left = `${x}px`;
-    tip.style.top = `${y}px`;
-  }, { passive: true });
+    const w = tip.offsetWidth || 160, hh = tip.offsetHeight || 28;
+    tip.style.left = `${x + 12 + w + 8 > window.innerWidth ? Math.max(8, x - w - 12) : x + 12}px`;
+    tip.style.top = `${y + 12 + hh + 8 > window.innerHeight ? Math.max(8, y - hh - 12) : y + 12}px`;
+  };
+  document.addEventListener('pointerdown', (e) => { lastPtr = e.pointerType || 'mouse'; }, { passive: true });
+  document.addEventListener('pointermove', (e) => { if (e.pointerType === 'touch') return; const el = e.target?.closest?.('[data-tip]'); if (!el) return lastEl && hide(); showTip(el, e.clientX, e.clientY); }, { passive: true });
+  document.addEventListener('click', (e) => { if (lastPtr !== 'touch') return; const el = e.target?.closest?.('[data-tip]'); if (!el) return touchEl && hide(); if (el === touchEl) return hide(); touchEl = el; const r = el.getBoundingClientRect(); showTip(el, r.left + r.width / 2, r.top); }, { passive: true });
   document.addEventListener('pointerleave', hide, { passive: true });
   window.addEventListener('scroll', hide, { passive: true, capture: true });
 }
@@ -638,7 +621,16 @@ export class LogView {
 
   append(text) {
     if (!text) return;
+    const hadEmpty = !this.#raw;
     this.#raw += text;
+    if (!hadEmpty && this.#mode === 'raw' && !this.#filterText && !this.#errorsOnly) {
+      const sel = window.getSelection?.(), selecting = sel && !sel.isCollapsed && this.pre.contains(sel.anchorNode);
+      const frag = document.createDocumentFragment();
+      for (const ln of String(text).split('\n')) if (ln) frag.append(h('div', { class: `lrow ${this.#classify(ln)}` }, ln));
+      this.pre.append(frag);
+      if (this.#stick && !selecting) this.scrollToBottom();
+      return;
+    }
     this.#rerender();
   }
 

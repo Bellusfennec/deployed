@@ -7,6 +7,19 @@ import { initModals, openDeployRefModal, openDiskModal, openEnvEditorModal, open
 import { settingsView } from './settings.js';
 import { createActionMenu, describeCron, openConfirmModal, renderEmptyPanelView } from './ux-helpers.js';
 import {
+  computeMedianDelta,
+  createProjectBreadcrumb,
+  createUtilityMenu,
+  extractFailureExcerpt,
+  fuzzyMatch,
+  getRecentCmds,
+  openShortcutsModal,
+  playDeployChime,
+  recordRecentCmd,
+  renderRootCauseCard,
+  renderUnitStatusCard,
+} from './ux-polish.js';
+import {
   archiveRunBanner,
   commitDiffCard,
   confirmButton,
@@ -318,7 +331,17 @@ function openCommandPalette() {
 
   let activeIdx = 0;
   let confirmItem = null;
-  let filtered = actions;
+  const buildPaletteList = (rawQ) => {
+    const q = rawQ.trim();
+    if (!q) {
+      const recents = getRecentCmds();
+      const recentSet = new Set(recents);
+      const top = recents.map((lbl) => actions.find((a) => a.label === lbl)).filter(Boolean).map((a) => ({ ...a, cat: t('cmdRecent') }));
+      return [...top, ...actions.filter((a) => !recentSet.has(a.label))];
+    }
+    return actions.map((a) => ({ a, score: fuzzyMatch(q, `${a.label} ${a.cat}`) })).filter((x) => x.score >= 0).sort((x, y) => y.score - x.score).map((x) => x.a);
+  };
+  let filtered = buildPaletteList('');
   const input = h('input', { type: 'text', placeholder: t('cmdPaletteHint') });
   const listEl = h('div', { class: 'cmd-list' });
 
@@ -354,6 +377,7 @@ function openCommandPalette() {
       return;
     }
     confirmItem = null;
+    recordRecentCmd(item.label);
     closeCommandPalette();
     try {
       await item.run();
@@ -362,13 +386,7 @@ function openCommandPalette() {
     }
   }
 
-  input.addEventListener('input', () => {
-    confirmItem = null;
-    const q = input.value.trim().toLowerCase();
-    filtered = q ? actions.filter((a) => `${a.cat} ${a.label}`.toLowerCase().includes(q)) : actions;
-    activeIdx = 0;
-    renderList();
-  });
+  input.addEventListener('input', () => { confirmItem = null; filtered = buildPaletteList(input.value); activeIdx = 0; renderList(); });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -577,40 +595,6 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     connLabel,
   );
 
-  const langSel = h(
-    'select',
-    {
-      'aria-label': t('language'),
-      onchange: (e) => {
-        setLang(e.target.value);
-        route();
-      },
-    },
-    h('option', { value: 'ru', selected: getLang() === 'ru' }, 'RU'),
-    h('option', { value: 'en', selected: getLang() === 'en' }, 'EN'),
-  );
-
-  const themeLabel = () => `${t('theme')}: ${document.documentElement.dataset.theme || 'auto'}`;
-  const syncThemeBtn = () => {
-    const lbl = themeLabel();
-    themeBtn.title = lbl;
-    themeBtn.setAttribute('aria-label', lbl);
-    themeBtn.replaceChildren(icon(themeIconName(), 'ico-sm ico-pop'));
-  };
-  const themeBtn = h(
-    'button',
-    {
-      class: 'btn ghost icon-only',
-      type: 'button',
-      title: themeLabel(),
-      'aria-label': themeLabel(),
-      onclick: () => cycleTheme(),
-    },
-    icon(themeIconName(), 'ico-sm'),
-  );
-  window.addEventListener('deployed:theme', syncThemeBtn);
-  headerCleanups.push(() => window.removeEventListener('deployed:theme', syncThemeBtn));
-
   const isMac = /Mac|iPhone|iPad/iu.test(navigator.platform || navigator.userAgent);
   const cmdLabel = isMac ? '⌘K' : 'Ctrl+K';
   const cmdBtn = h(
@@ -620,40 +604,26 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     h('span', { class: 'kbd' }, cmdLabel),
   );
 
-  const hdrSep = h('span', { class: 'hdr-sep', 'aria-hidden': 'true', hidden: projects.length <= 1 });
-
+  const crumb = createProjectBreadcrumb({ projects, currentId: projectId, activeTab });
+  const utilMenu = createUtilityMenu({
+    meta,
+    signedIn,
+    getLang,
+    themeIcon: themeIconName,
+    onLang: () => { setLang(getLang() === 'ru' ? 'en' : 'ru'); route(); },
+    onTheme: () => cycleTheme(),
+    onSelfUpdate: () => openSelfUpdateModal(() => route()),
+    onShortcuts: () => openShortcutsModal(),
+    onSignOut: async () => { await api('logout', { method: 'POST' }).catch(() => {}); route(); },
+  });
   const header = h(
     'header',
     { class: 'top' },
     h('a', { class: 'brand', href: `#/p/${projectId}` }, icon('brand', 'ico-brand'), meta?.ui?.title || 'deployed'),
-    verEl,
-    projBox,
-    hdrSep,
+    projects.length > 0 ? crumb.el : null,
     tabs,
     svcChipEl,
-    h(
-      'div',
-      { class: 'hdr-right' },
-      cmdBtn,
-      tsEl,
-      langSel,
-      themeBtn,
-      signedIn && meta?.authEnabled
-        ? h(
-            'button',
-            {
-              class: 'btn ghost',
-              type: 'button',
-              onclick: async () => {
-                await api('logout', { method: 'POST' }).catch(() => {});
-                route();
-              },
-            },
-            icon('logout', 'ico-sm'),
-            t('signOut'),
-          )
-        : null,
-    ),
+    h('div', { class: 'hdr-right' }, cmdBtn, tsEl, utilMenu.el),
   );
 
   async function refreshVersion() {
@@ -721,54 +691,76 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     }
   }
 
+  const renderSvcChipState = (s, unitName) => {
+    if (!unitName) { svcChipEl.hidden = true; return; }
+    svcChipEl.hidden = false;
+    svcChipEl.href = `#/p/${projectId}/units/${encodeURIComponent(unitName.replace(/\.service$/u, ''))}`;
+    if (!s || s.error === 'systemctl unavailable') { svcChipEl.hidden = true; return; }
+    if (s.error) { svcChipEl.replaceChildren(h('i', { class: 'dot muted' }), `${unitName}: ?`); svcChipEl.title = s.error; return; }
+    const loop = s.sub === 'auto-restart' || s.active === 'failed', up = s.active === 'active' && s.sub === 'running';
+    const cls = loop ? 'bad pulse' : up ? 'ok' : 'muted';
+    const text = loop ? (s.active === 'failed' ? 'failed' : 'crash loop') + (s.restarts ? ` · ${s.restarts}x` : '') : up ? 'running' + (s.uptime != null ? ` · ${fmtSec(s.uptime)}` : '') : s.active === 'activating' ? 'starting' : s.active === 'inactive' ? 'stopped' : s.active || '?';
+    svcChipEl.replaceChildren(h('i', { class: `dot ${cls}` }), h('span', { class: cls.split(' ')[0] }, `${unitName}: ${text}`));
+    svcChipEl.title = `${s.active} / ${s.sub}` + (s.restarts != null ? ` · NRestarts=${s.restarts}` : '');
+  };
   async function refreshSvcChip() {
     const proj = (meta?.projects ?? []).find((p) => p.id === projectId);
-    if (!proj?.primaryUnit) {
-      svcChipEl.hidden = true;
-      return;
-    }
-    svcChipEl.hidden = false;
-    svcChipEl.href = `#/p/${projectId}/units/${encodeURIComponent(proj.primaryUnit.replace(/\.service$/u, ''))}`;
-    try {
-      const s = await api(`units/${encodeURIComponent(proj.primaryUnit)}/status?project=${encodeURIComponent(projectId)}`);
-      if (s.error === 'systemctl unavailable') {
-        svcChipEl.hidden = true;
-        return;
-      }
-      if (s.error) {
-        svcChipEl.replaceChildren(h('i', { class: 'dot muted' }), `${proj.primaryUnit}: ?`);
-        svcChipEl.title = s.error;
-        return;
-      }
-      const loop = s.sub === 'auto-restart' || s.active === 'failed';
-      const up = s.active === 'active' && s.sub === 'running';
-      const cls = loop ? 'bad pulse' : up ? 'ok' : 'muted';
-      const text = loop
-        ? (s.active === 'failed' ? 'failed' : 'crash loop') + (s.restarts ? ` · ${s.restarts}x` : '')
-        : up
-          ? 'running' + (s.uptime != null ? ` · ${fmtSec(s.uptime)}` : '')
-          : s.active === 'activating'
-            ? 'starting'
-            : s.active === 'inactive'
-              ? 'stopped'
-              : s.active || '?';
-      svcChipEl.replaceChildren(h('i', { class: `dot ${cls}` }), h('span', { class: cls.split(' ')[0] }, `${proj.primaryUnit}: ${text}`));
-      svcChipEl.title = `${s.active} / ${s.sub}` + (s.restarts != null ? ` · NRestarts=${s.restarts}` : '');
-    } catch {
-      /* ignore */
-    }
+    if (!proj?.primaryUnit) { svcChipEl.hidden = true; return; }
+    try { renderSvcChipState(await api(`units/${encodeURIComponent(proj.primaryUnit)}/status?project=${encodeURIComponent(projectId)}`), proj.primaryUnit); }
+    catch { /* ignore */ }
   }
 
+  const applyHeaderSnapshot = (snap) => {
+    if (Array.isArray(snap.projects)) {
+      latestProjectStatuses = snap.projects;
+      renderProjectsSwitcher(snap.projects);
+      crumb.update(snap.projects);
+    }
+    if (snap.monitor && meta?.monitorEnabled !== false) {
+      const s = snap.monitor;
+      const cls = s.level === 'ok' ? 'ok' : s.level === 'warn' ? 'warn' : s.level === 'bad' ? 'bad pulse' : 'muted';
+      let monTxt = s.text || t('tabMonitor');
+      if (monTxt === 'monitor off') monTxt = t('monOff');
+      else if (monTxt === 'monitor…') monTxt = `${t('tabMonitor')}…`;
+      else if (monTxt === 'monitor') monTxt = t('tabMonitor');
+      else if (monTxt.startsWith('monitor (')) monTxt = `${t('tabMonitor')} ${monTxt.slice('monitor '.length)}`;
+      monTab.replaceChildren(h('i', { class: `dot ${cls}` }), icon('activity', 'ico-sm'), monTxt);
+      monTab.title = s.title || '';
+      setLiveStatusVisual({ level: s.level });
+    }
+    if (snap.unit) renderSvcChipState(snap.unit, snap.unit.name);
+    if (snap.version) {
+      const curVer = snap.version.disk?.version || snap.version.running?.version;
+      utilMenu.setVersion({ label: curVer ? `v${curVer}` : '', updateAvailable: Boolean(snap.version.remote?.available) });
+    }
+  };
+  let statusEs = null;
+  let sseFails = 0;
+  const startFallbackPoll = () => {
+    if (headerTimers.length) return;
+    refreshVersion(); refreshProjects(); refreshMonChip(); refreshSvcChip();
+    headerTimers.push(setInterval(refreshVersion, 15000), setInterval(refreshProjects, 5000), setInterval(refreshMonChip, 15000), setInterval(refreshSvcChip, 5000));
+  };
+  if (typeof EventSource !== 'undefined') {
+    statusEs = new EventSource(`api/events?project=${encodeURIComponent(projectId)}`, { withCredentials: true });
+    statusEs.addEventListener('status', (ev) => {
+      sseFails = 0;
+      try { applyHeaderSnapshot(JSON.parse(ev.data)); } catch { /* ignore */ }
+    });
+    statusEs.addEventListener('error', () => {
+      sseFails += 1;
+      if (sseFails >= 3 && statusEs) {
+        statusEs.close();
+        statusEs = null;
+        startFallbackPoll();
+      }
+    });
+    headerCleanups.push(() => { statusEs?.close(); statusEs = null; });
+  } else {
+    startFallbackPoll();
+  }
   refreshVersion();
-  refreshProjects();
-  refreshMonChip();
   refreshSvcChip();
-  headerTimers.push(
-    setInterval(refreshVersion, 15000),
-    setInterval(refreshProjects, 5000),
-    setInterval(refreshMonChip, 15000),
-    setInterval(refreshSvcChip, 5000),
-  );
 
   function applyConnVisual(state, retryInSec = null) {
     connState = state;
@@ -778,7 +770,8 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     connIco.hidden = state !== 'offline';
     tsEl.title = state === 'reconnecting' || state === 'offline' ? t('connRetryNow') : '';
     if (state === 'online') {
-      connLabel.textContent = `${t('updatedAt')} ${fmtNowTime()}`;
+      connLabel.textContent = t('liveStatus');
+      tsEl.title = `${t('updatedAt')} ${fmtNowTime()}`;
     } else if (state === 'recovered') {
       connLabel.textContent = t('connRecovered');
     } else if (state === 'reconnecting') {
@@ -896,10 +889,11 @@ function deployView(projectId, routeRunId, hdr) {
   if (Number.isFinite(savedDrawerH) && savedDrawerH >= 120) drawer.style.height = `${savedDrawerH}px`;
 
   const chartsEl = h('div', { id: 'charts' });
+  const chartsToggleBtn = h('button', { type: 'button', class: 'btn ghost icon-only', title: t('collapseCharts') }, icon('panelRightClose', 'ico-sm'));
   const chartsDetails = h(
     'details',
     { id: 'cd' },
-    h('summary', { class: 'k-ico' }, icon('barChart', 'ico-sm'), t('charts')),
+    h('summary', { class: 'k-ico' }, icon('barChart', 'ico-sm'), t('charts'), chartsToggleBtn),
     h('div', { id: 'panel' }, chartsEl),
   );
   chartsDetails.open = storeGet('deployed.charts') !== '0';
@@ -948,7 +942,29 @@ function deployView(projectId, routeRunId, hdr) {
     chartsSplitter.hidden = !chartsDetails.open;
   });
 
-  const deployMain = h('div', { class: 'deploy-main' }, subnav, actionsBarSlot, maintSlot, pendingSlot, archiveSlot, summarySlot, pipeSlot, logView.el);
+  const rootCauseSlot = h('div');
+  const chartsCollapsedBar = h('div', { class: 'charts-collapsed-bar', hidden: true });
+  const updateCollapsedChartsBar = () => {
+    if (chartsCollapsedBar.hidden) return;
+    const okN = latestTimings.filter((x) => x.ok).length;
+    const pct = latestTimings.length ? `${Math.round((okN / latestTimings.length) * 100)}%` : '—';
+    const expandBtn = h('button', { type: 'button', class: 'btn ghost', onclick: (e) => { e.preventDefault(); e.stopPropagation(); toggleChartsCollapsed(); } }, icon('panelRightOpen', 'ico-sm'), t('expandCharts'));
+    chartsCollapsedBar.replaceChildren(h('span', { class: 'muted' }, `${t('charts')}: ${pct} (${okN}/${latestTimings.length})`), expandBtn);
+  };
+  const toggleChartsCollapsed = () => {
+    const next = !grid.classList.contains('is-charts-collapsed');
+    grid.classList.toggle('is-charts-collapsed', next);
+    chartsDetails.hidden = next;
+    chartsSplitter.hidden = next || !chartsDetails.open;
+    chartsCollapsedBar.hidden = !next;
+    storeSet('deployed.chartsCollapsed', next ? '1' : '0');
+    chartsToggleBtn.title = next ? t('expandCharts') : t('collapseCharts');
+    chartsToggleBtn.replaceChildren(icon(next ? 'panelRightOpen' : 'panelRightClose', 'ico-sm'));
+    updateCollapsedChartsBar();
+  };
+  chartsToggleBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); toggleChartsCollapsed(); };
+  if (storeGet('deployed.chartsCollapsed') === '1') setTimeout(() => { if (!destroyed) toggleChartsCollapsed(); }, 0);
+  const deployMain = h('div', { class: 'deploy-main' }, subnav, actionsBarSlot, maintSlot, pendingSlot, archiveSlot, summarySlot, rootCauseSlot, chartsCollapsedBar, pipeSlot, logView.el);
   grid.append(deployMain, chartsSplitter, chartsDetails);
 
   let drawerExpanded = false;
@@ -1186,33 +1202,20 @@ function deployView(projectId, routeRunId, hdr) {
     if (!run) {
       archiveSlot.replaceChildren();
       summarySlot.replaceChildren();
+      rootCauseSlot.replaceChildren();
       return;
     }
     renderArchiveBanner(run);
     const finished = ['success', 'failed', 'cancelled'].includes(run.status);
     if (!finished) {
+      rootCauseSlot.replaceChildren();
       summarySlot.replaceChildren(deployProgressCard(run, latestTimings, { repo: latest?.repo }) || '');
       return;
     }
     const analysis = analyzeRunLog(shownLogText, run.steps);
-    summarySlot.replaceChildren(
-      deploySummaryCard(run, analysis, {
-        repo: latest?.repo,
-        onRetry: () => {
-          routeRunId = null;
-          history.replaceState(null, '', `#/p/${projectId}`);
-          act(`projects/${projectId}/deploy`, {}, t('deployStarted'));
-        },
-        onRetryFromStep: (idx) => {
-          routeRunId = null;
-          history.replaceState(null, '', `#/p/${projectId}`);
-          act(`projects/${projectId}/deploy`, { fromStep: idx }, t('deployStarted'));
-        },
-        onShowDiff: run.diff
-          ? () => toggleDrawer('diff', async () => drawerBody.replaceChildren(commitDiffCard(run.diff, { repo: latest?.repo })), { title: run.sha?.slice(0, 7) || t('commit') })
-          : null,
-        onJumpToError: () => logView.jumpToError(),
-        onCopyError: () => {
+    const retryRun = () => { routeRunId = null; history.replaceState(null, '', `#/p/${projectId}`); act(`projects/${projectId}/deploy`, {}, t('deployStarted')); };
+    const retryStep = (idx) => { routeRunId = null; history.replaceState(null, '', `#/p/${projectId}`); act(`projects/${projectId}/deploy`, { fromStep: idx }, t('deployStarted')); };
+    const copyErrorAi = () => {
           const failedStep = (run.steps ?? []).find((s) => s.status === 'failed');
           const lines = String(shownLogText || '').split(/\r?\n/u);
           let errIdx = -1;
@@ -1237,8 +1240,33 @@ function deployView(projectId, routeRunId, hdr) {
             '```',
           ].filter((x) => x !== null).join('\n');
           navigator.clipboard?.writeText(block).then(() => showToast(t('errorCopied'), 'ok')).catch(() => {});
-        },
-      }) || '',
+    };
+    const summaryEl = deploySummaryCard(run, analysis, {
+      repo: latest?.repo,
+      onRetry: retryRun,
+      onRetryFromStep: retryStep,
+      onShowDiff: run.diff
+        ? () => toggleDrawer('diff', async () => drawerBody.replaceChildren(commitDiffCard(run.diff, { repo: latest?.repo })), { title: run.sha?.slice(0, 7) || t('commit') })
+        : null,
+      onJumpToError: () => logView.jumpToError(),
+      onCopyError: copyErrorAi,
+    });
+    if (summaryEl && run.status === 'success') {
+      const totalMs = run.startedAt && run.finishedAt ? new Date(run.finishedAt) - new Date(run.startedAt) : null;
+      const md = computeMedianDelta(totalMs, latestTimings);
+      const chipsWrap = summaryEl.querySelector('.deploy-summary-chips');
+      if (chipsWrap && md) {
+        chipsWrap.append(h('span', { class: `summary-chip${md.faster ? ' triumph-delta' : ''}` }, t(md.faster ? 'triumphFaster' : 'triumphSlower', fmtSec(Math.abs(md.deltaMs) / 1000))));
+      }
+      if (chipsWrap && latest?.health?.url) {
+        chipsWrap.append(h('a', { class: 'summary-chip clickable', href: latest.health.url, target: '_blank', rel: 'noopener noreferrer' }, icon('externalLink', 'ico-sm'), t('openSite')));
+      }
+    }
+    summarySlot.replaceChildren(summaryEl || '');
+    rootCauseSlot.replaceChildren(
+      run.status === 'failed'
+        ? (renderRootCauseCard(run, extractFailureExcerpt(shownLogText, run.steps), { onRetry: retryRun, onRetryFromStep: retryStep, onCopyError: copyErrorAi, onRollback: latest?.strategy === 'releases' ? () => openDrawerRef.releases?.() : null }) || '')
+        : '',
     );
   }
 
@@ -1379,6 +1407,7 @@ function deployView(projectId, routeRunId, hdr) {
           setTabStatus(r.status, latest?.name || projectId);
           updatePermBanner(r, latest);
           if (['success', 'failed', 'cancelled'].includes(r.status)) {
+            playDeployChime(r.status);
             if (document.hidden && storeGet('deployed.notify') === '1' && typeof Notification !== 'undefined' && Notification.permission === 'granted' && (r.status === 'success' || r.status === 'failed')) {
               const name = latest?.name || projectId;
               const n = new Notification(r.status === 'success' ? t('notifyTitleOk', name) : t('notifyTitleFail', name), {
@@ -1461,6 +1490,7 @@ function deployView(projectId, routeRunId, hdr) {
   async function loadCharts() {
     try {
       latestTimings = await api(`projects/${projectId}/timings`);
+      updateCollapsedChartsBar();
       const { expectedByStep } = computeRunProgress(shownRun, latestTimings);
       logView.setExpectedTimings(expectedByStep);
       if (shownRun) renderSummary(shownRun);
@@ -1903,6 +1933,9 @@ function deployView(projectId, routeRunId, hdr) {
       if (e.key === '/') {
         e.preventDefault();
         logView.focusFilter();
+      } else if (e.key === '[') {
+        e.preventDefault();
+        toggleChartsCollapsed();
       } else if (e.key === 'Escape') {
         if (!closeDrawer()) logView.clearFilter();
       }
@@ -2307,7 +2340,8 @@ function stepLogView(projectId, runId, initialStepIdx, hdr) {
       root.classList.toggle('log-maximized', logExpanded);
     },
   });
-  const root = h('main', null, msgEl, bar, logView.el);
+  const unitCardSlot = h('div');
+  const root = h('main', null, msgEl, bar, unitCardSlot, logView.el);
 
   async function refresh() {
     if (destroyed) return;
@@ -2394,7 +2428,8 @@ function unitsView(projectId, hdr, initialTarget = null) {
       root.classList.toggle('log-maximized', logExpanded);
     },
   });
-  const root = h('main', null, msgEl, bar, logView.el);
+  const unitCardSlot = h('div');
+  const root = h('main', null, msgEl, bar, unitCardSlot, logView.el);
 
   let items = [];
   let selected = null;
@@ -2492,8 +2527,10 @@ function unitsView(projectId, hdr, initialTarget = null) {
         if (dot) dot.className = `dot ${cls}`;
         statusEl.replaceChildren(h('i', { class: `dot ${cls}` }), st.error ? st.error : `${st.active}/${st.sub}${st.uptime != null ? ` · ${fmtSec(st.uptime)}` : ''}`);
         renderControls(st);
+        unitCardSlot.replaceChildren(renderUnitStatusCard(selected, st, { controlsEl }) || '');
         logView.setText(j.text || '');
       } else {
+        unitCardSlot.replaceChildren();
         statusEl.textContent = selected.label;
         const res = await api(`logs/${encodeURIComponent(selected.id)}?project=${encodeURIComponent(projectId)}`);
         logView.setText(res.text || '');
@@ -2517,7 +2554,7 @@ function unitsView(projectId, hdr, initialTarget = null) {
     const isStopped = unitState?.active === 'inactive' || unitState?.active === 'dead';
     for (const action of ['start', 'stop', 'restart']) {
       const disabled = (action === 'start' && isActive) || (action === 'stop' && isStopped);
-      controlsEl.append(h('button', {
+      const btn = h('button', {
         type: 'button', class: `btn${action === 'stop' ? ' danger' : ''}`, disabled,
         onclick: async () => {
           if (action !== 'start') {
@@ -2525,10 +2562,13 @@ function unitsView(projectId, hdr, initialTarget = null) {
             if (!ok) return;
           }
           msgEl.hidden = true;
+          const lbl = btn.textContent; btn.disabled = true; btn.replaceChildren(icon('refresh', 'ico-sm spin'), lbl);
           try { await api(`units/${encodeURIComponent(selected.id)}/control?project=${encodeURIComponent(projectId)}`, { method: 'POST', body: { action } }); showToast(`${selected.label}: ${action}`, 'ok'); await refreshContent(); }
           catch (err) { showToast(err.message, 'bad'); msgEl.textContent = err.message; msgEl.hidden = false; }
+          finally { if (btn.isConnected) { btn.disabled = false; btn.textContent = lbl; } }
         },
-      }, t(`unit${action[0].toUpperCase()}${action.slice(1)}`)));
+      }, t(`unit${action[0].toUpperCase()}${action.slice(1)}`));
+      controlsEl.append(btn);
     }
   }
 
@@ -3448,7 +3488,8 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === '1' && currentProjectId) location.hash = `#/p/${currentProjectId}`;
+  if (e.key === '?') { e.preventDefault(); openShortcutsModal(); }
+  else if (e.key === '1' && currentProjectId) location.hash = `#/p/${currentProjectId}`;
   else if (e.key === '2' && currentProjectId && meta?.monitorEnabled !== false) location.hash = `#/p/${currentProjectId}/monitor`;
   else if (e.key === '3' && currentProjectId) location.hash = `#/p/${currentProjectId}/units`;
   else if (e.key === '4' && meta?.allowConfigEdit) location.hash = '#/settings';

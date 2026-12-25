@@ -313,6 +313,41 @@ const PATHS = {
   chevronRight: [
     ['polyline', { points: '9 18 15 12 9 6' }],
   ],
+  volume2: [
+    ['polygon', { points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' }],
+    ['path', { d: 'M15.54 8.46a5 5 0 0 1 0 7.07' }],
+    ['path', { d: 'M19.07 4.93a10 10 0 0 1 0 14.14' }],
+  ],
+  volumeX: [
+    ['polygon', { points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' }],
+    ['line', { x1: '23', y1: '9', x2: '17', y2: '15' }],
+    ['line', { x1: '17', y1: '9', x2: '23', y2: '15' }],
+  ],
+  keyboard: [
+    ['rect', { x: '2', y: '4', width: '20', height: '16', rx: '2' }],
+    ['path', { d: 'M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10' }],
+  ],
+  panelRightClose: [
+    ['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }],
+    ['line', { x1: '15', y1: '3', x2: '15', y2: '21' }],
+    ['polyline', { points: '8 9 11 12 8 15' }],
+  ],
+  panelRightOpen: [
+    ['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }],
+    ['line', { x1: '15', y1: '3', x2: '15', y2: '21' }],
+    ['polyline', { points: '11 9 8 12 11 15' }],
+  ],
+  gitCompare: [
+    ['circle', { cx: '18', cy: '18', r: '3' }],
+    ['circle', { cx: '6', cy: '6', r: '3' }],
+    ['path', { d: 'M13 6h3a2 2 0 0 1 2 2v7' }],
+    ['path', { d: 'M11 18H8a2 2 0 0 1-2-2V9' }],
+  ],
+  moreVertical: [
+    ['circle', { cx: '12', cy: '12', r: '1' }],
+    ['circle', { cx: '12', cy: '5', r: '1' }],
+    ['circle', { cx: '12', cy: '19', r: '1' }],
+  ],
 };
 
 export function icon(name, cls = 'ico') {

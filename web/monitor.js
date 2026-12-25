@@ -1,6 +1,7 @@
 import { fmtDateTime, fmtSec, fmtTime, getLang, t } from './i18n.js';
 import { icon } from './icons.js';
 import { ensureChartTooltip, h, helpTip, showToast } from './views.js';
+import { highlightMonitorIncident } from './ux-polish.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const svgEl = (tag, attrs = {}, children = []) => {
@@ -135,7 +136,7 @@ function latencyStripSvg(buckets, { deploys = [], projectId = null } = {}) {
     } else {
       kids.push(svgEl('rect', { class: 'u-none', x: i * w + w * 0.08, y: 15, width: Math.max(0.4, w * 0.84), height: 2 }));
     }
-    return svgEl('g', { 'data-tip': tip }, kids);
+    return svgEl('g', { 'data-tip': tip, 'data-t0': b.t0, 'data-t1': b.t1 }, kids);
   });
   groups.push(...deployMarkersOverlay(deploys, buckets[0].t0, buckets[buckets.length - 1].t1, 18, projectId));
   return svgEl('svg', { class: 'strip', viewBox: '0 0 100 18', preserveAspectRatio: 'none' }, groups);
@@ -159,7 +160,7 @@ function uptimeStripSvg(buckets, { deploys = [], projectId = null } = {}) {
       + (b.ms_avg != null ? ` · avg ${b.ms_avg}ms (max ${b.ms_max}ms)` : '')
       + (b.err ? ` · ${b.err}` : '');
     const rect = svgEl('rect', { class: cls, x: i * w + w * 0.08, y: 1, width: Math.max(0.4, w * 0.84), height: 16, rx: 0.6 });
-    return svgEl('g', { 'data-tip': tip }, [rect]);
+    return svgEl('g', { 'data-tip': tip, 'data-t0': b.t0, 'data-t1': b.t1 }, [rect]);
   });
   groups.push(...deployMarkersOverlay(deploys, buckets[0].t0, buckets[buckets.length - 1].t1, 18, projectId));
   return svgEl('svg', { class: 'strip', viewBox: '0 0 100 18', preserveAspectRatio: 'none' }, groups);
@@ -522,7 +523,7 @@ export function renderMonitor(
           const tmTxt = x.ongoing ? `${fmtDateTime(x.start)} → …` : `${fmtDateTime(x.start)} – ${fmtTime(x.end)}`;
           return h(
             'div',
-            { class: 'inc-row' },
+            { class: 'inc-row', onclick: (e) => highlightMonitorIncident(container, x, e.currentTarget) },
             h('div', { class: 'inc-tm' }, tmTxt),
             h('div', { class: 'inc-dur' }, h('span', { class: `badge ${bCls}` }, x.ongoing ? h('i', { class: 'dot bad pulse' }) : null, bTxt), fmtSec(x.dur)),
             h(

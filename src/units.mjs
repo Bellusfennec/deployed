@@ -43,6 +43,10 @@ export async function getUnitStatus(unit) {
     sub: p.SubState || '',
   };
   if (/^\d+$/u.test(p.NRestarts || '')) out.restarts = Number(p.NRestarts);
+  if (/^\d+$/u.test(p.MainPID || '') && Number(p.MainPID) > 0) out.pid = Number(p.MainPID);
+  if (/^\d+$/u.test(p.MemoryCurrent || '') && Number(p.MemoryCurrent) > 0 && Number(p.MemoryCurrent) < 1e15) {
+    out.memoryBytes = Number(p.MemoryCurrent);
+  }
   if (/^\d+$/u.test(p.ActiveEnterTimestampMonotonic || '') && Number(p.ActiveEnterTimestampMonotonic) > 0) {
     try {
       const uptimeSec = Math.max(0, Math.round(process.uptime() ? 0 : 0));

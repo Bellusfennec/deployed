@@ -176,7 +176,7 @@ export async function probeCommand(cid, group, label, command, { timeoutMs = 500
 }
 
 export async function systemctlShow(unit) {
-  const props = ['LoadState', 'ActiveState', 'SubState', 'NRestarts', 'ActiveEnterTimestampMonotonic'];
+  const props = ['LoadState', 'ActiveState', 'SubState', 'NRestarts', 'ActiveEnterTimestampMonotonic', 'MainPID', 'MemoryCurrent'];
   try {
     const { stdout } = await execFileAsync('systemctl', ['show', unit, ...props.map((p) => `-p${p}`)], {
       timeout: 4000,

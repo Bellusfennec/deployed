@@ -1,8 +1,9 @@
-import { fmtDateTime, fmtRelative, t } from './i18n.js';
+import { fmtDateTime, fmtRelative, getLang, t } from './i18n.js';
 import { icon } from './icons.js';
 import { h, helpTip, showToast } from './views.js';
 import { maintNginxStatus, openNginxSnippetModal, renderCommandCopyBar, renderDoctorReport } from './modals.js';
 import { collapsibleSection, createServerWarningsController, createSettingsSearchInput, openPresetPickerModal, preserveOpenSections, snapshotCriticalConfig } from './settings-ux.js';
+import { attachLiveFieldValidation, computeConfigDiff, createTestEndpointButton, createUnsavedBar, openConfigDiffModal } from './settings-diff.js';
 import { createProjectFromPreset, openConfirmModal } from './ux-helpers.js';
 export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTimezone, setGuardLeave }) {
   let meta = getMeta();
@@ -20,11 +21,21 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
   const serverWarnings = createServerWarningsController(() => rawCfg, () => initialCriticalSnap);
   let discardBtn = null;
   let settingsBar = null;
+  let unsavedBar = null;
+  const currentConfigDiff = () => {
+    if (!savedSnapshotJson) return [];
+    try {
+      const saved = JSON.parse(savedSnapshotJson);
+      const cur = mode === 'json' ? JSON.parse(editor.value) : rawCfg;
+      return cur ? computeConfigDiff(saved, cur) : [];
+    } catch { return []; }
+  };
   const setDirty = (val) => {
     dirty = Boolean(val);
     dirtyBadge.hidden = !dirty;
     if (discardBtn) discardBtn.hidden = !dirty;
     settingsBar?.classList.toggle('is-dirty', dirty);
+    unsavedBar?.update({ dirty, count: dirty ? currentConfigDiff().length : 0 });
     serverWarnings.update();
   };
   const onBeforeUnload = (e) => {
@@ -497,7 +508,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
       t('resetColors'),
     );
     const tzCfg = h('input', { type: 'text', value: ui.timezone || 'local', oninput: (e) => { ui.timezone = e.target.value || 'local'; } });
-    const portIn = h('input', { type: 'number', min: '1', max: '65535', value: String(listen.port ?? 6767), oninput: (e) => { listen.port = Number(e.target.value) || 6767; } });
+    const portIn = h('input', { type: 'number', min: '1', max: '65535', 'data-validate': 'port', value: String(listen.port ?? 6767), oninput: (e) => { listen.port = Number(e.target.value) || 6767; } });
     const baseIn = h('input', {
       type: 'text',
       value: rawCfg.basePath || '',
@@ -1163,7 +1174,10 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
         h('div', { class: 'form-grid' },
           h('div', { class: 'form-row' }, h('label', null, t('projName')), h('input', { type: 'text', value: p.name || p.id || '', oninput: (e) => { p.name = e.target.value; } })),
           h('div', { class: 'form-row' }, h('label', null, t('projBranch')), h('input', { type: 'text', value: p.branch || 'main', oninput: (e) => { p.branch = e.target.value; } })),
-          h('div', { class: 'form-row span-2' }, h('label', null, t('projRepo')), h('input', { type: 'text', value: p.repo || '', oninput: (e) => { p.repo = e.target.value; } })),
+          (() => {
+            const repoTest = createTestEndpointButton({ kind: 'git', getPayload: () => ({ repo: p.repo, branch: p.branch }), api });
+            return h('div', { class: 'form-row span-2' }, h('label', null, t('projRepo')), h('div', { class: 'field-with-test' }, h('input', { type: 'text', value: p.repo || '', oninput: (e) => { p.repo = e.target.value; } }), repoTest.btn, repoTest.resEl));
+          })(),
           h('div', { class: 'form-row' }, h('label', null, t('projStrategy'), helpTip(t('helpStrategy'))), h('select', { onchange: (e) => { p.strategy = e.target.value; if (p.strategy === 'releases') p.release = p.release || { dir: `/var/www/${p.id}` }; else p.workdir = p.workdir || `/opt/${p.id}`; renderForm(); } }, h('option', { value: 'command', selected: strat === 'command' }, 'command'), h('option', { value: 'releases', selected: strat === 'releases' }, 'releases'))),
           strat === 'command'
             ? h('div', { class: 'form-row' }, h('label', null, t('projWorkdir')), h('input', { type: 'text', value: p.workdir || '', oninput: (e) => { p.workdir = e.target.value; } }))
@@ -1179,7 +1193,10 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
         collapsibleSection(t('projGroupDeploy'), 'rocket', h('div', null,
           h('div', { class: 'form-grid' },
             h('div', { class: 'form-row' }, h('label', null, t('autoRollback'), helpTip(t('helpAutoRollback'))), h('select', { onchange: (e) => { p.autoRollback = e.target.value; } }, ...['onHealthFail', 'onStepFail', 'off'].map((v) => h('option', { value: v, selected: (p.autoRollback || 'onHealthFail') === v }, v)))),
-            h('div', { class: 'form-row' }, h('label', null, t('healthUrl'), helpTip(t('helpHealthUrl'))), h('input', { type: 'text', value: relHealth.url || '', placeholder: 'http://127.0.0.1:3000/health', oninput: (e) => { const v = e.target.value.trim(); const had = Boolean(rel.health?.url); if (v) rel.health = { ...(rel.health || {}), url: v }; else delete rel.health; if (Boolean(v) !== had) renderForm(); } })),
+            (() => {
+              const healthTest = createTestEndpointButton({ kind: 'health', getPayload: () => ({ url: relHealth.url || '' }), api });
+              return h('div', { class: 'form-row' }, h('label', null, t('healthUrl'), helpTip(t('helpHealthUrl'))), h('div', { class: 'field-with-test' }, h('input', { type: 'text', 'data-validate': 'url', value: relHealth.url || '', placeholder: 'http://127.0.0.1:3000/health', oninput: (e) => { const v = e.target.value.trim(); const had = Boolean(rel.health?.url); if (v) rel.health = { ...(rel.health || {}), url: v }; else delete rel.health; if (Boolean(v) !== had) renderForm(); } }), healthTest.btn, healthTest.resEl));
+            })(),
             relHealth.url ? h('div', { class: 'form-row' }, h('label', null, t('healthStatus')), h('input', { type: 'number', value: String(relHealth.status ?? 200), oninput: (e) => { if (rel.health) rel.health.status = Number(e.target.value) || 200; } })) : null,
             relHealth.url ? h('div', { class: 'form-row' }, h('label', null, t('healthTimeout')), h('input', { type: 'number', min: '1', value: String(relHealth.timeoutSec ?? 90), oninput: (e) => { if (rel.health) rel.health.timeoutSec = Number(e.target.value) || 90; } })) : null,
             relHealth.url ? h('div', { class: 'form-row' }, h('label', null, t('healthInterval')), h('input', { type: 'number', min: '1', value: String(relHealth.intervalSec ?? 2), oninput: (e) => { if (rel.health) rel.health.intervalSec = Number(e.target.value) || 2; } })) : null,
@@ -1486,6 +1503,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
           };
           const schedIn = h('input', {
             type: 'text',
+            'data-validate': 'cron',
             value: j.schedule || '0 3 * * *',
             placeholder: '0 3 * * * / @hourly',
             oninput: (e) => {
@@ -1788,11 +1806,14 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
     }
   }
 
-  discardBtn = h('button', { type: 'button', class: 'btn ghost', hidden: true, onclick: () => { if (!savedSnapshotJson) return; rawCfg = JSON.parse(savedSnapshotJson); editor.value = savedSnapshotJson; errEl.hidden = true; renderForm(); setDirty(false); showToast(t('changesDiscarded'), 'info'); } }, t('discardChanges'));
+  const onDiscardAll = () => { if (!savedSnapshotJson) return; rawCfg = JSON.parse(savedSnapshotJson); editor.value = savedSnapshotJson; errEl.hidden = true; renderForm(); setDirty(false); showToast(t('changesDiscarded'), 'info'); };
+  discardBtn = h('button', { type: 'button', class: 'btn ghost', hidden: true, onclick: onDiscardAll }, t('discardChanges'));
+  attachLiveFieldValidation(formBody, getLang);
+  unsavedBar = createUnsavedBar({ onReviewDiff: () => openConfigDiffModal(currentConfigDiff(), { onSave: saveAll }), onDiscard: onDiscardAll, onSave: saveAll });
   const searchBar = createSettingsSearchInput(formBody);
   const subNavRow = h('div', { class: 'settings-subnav-row' }, formSubTabs, searchBar);
   settingsBar = h('div', { class: 'subnav settings-bar is-sticky' }, h('strong', null, t('configTitle')), segTabs, dirtyBadge, h('div', { class: 'nav-actions' }, pasteBtn, fmtBtn, discardBtn, saveBtn));
-  const box = h('main', { class: 'settings-box' }, doctorBox, permBanner, serverWarnings.el, settingsBar, subNavRow, errEl, formBody, editor, shortcutsFooter);
+  const box = h('main', { class: 'settings-box' }, doctorBox, permBanner, serverWarnings.el, settingsBar, subNavRow, errEl, formBody, editor, unsavedBar.el, shortcutsFooter);
 
   api('config').then((res) => {
     rawCfg = res.config;

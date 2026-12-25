@@ -11,6 +11,7 @@ import { getDiskBreakdown } from './monitor.mjs';
 import { Conflict, NotFound } from './scheduler.mjs';
 import { FINISHED } from './run.mjs';
 import { handleDoctorAndConfigRoutes, handleJobAndFleetRoutes, handleMaintenanceRoutes } from './server-routes.mjs';
+import { handleUxRoutes } from './server-ux.mjs';
 import { BADGE_COLORS, renderBadgeSvg } from './status-page.mjs';
 import { controlUnit, getUnitJournal, getUnitStatus, readLogFile, resolveLogs, resolveUnits, streamLogFile, streamUnitJournal } from './units.mjs';
 
@@ -23,13 +24,15 @@ const FILES = {
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'], '/charts.js': ['charts.js', 'text/javascript; charset=utf-8'],
   '/monitor.js': ['monitor.js', 'text/javascript; charset=utf-8'], '/i18n.js': ['i18n.js', 'text/javascript; charset=utf-8'],
   '/i18n-ux.js': ['i18n-ux.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'],
-  '/ux.css': ['ux.css', 'text/css; charset=utf-8'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
+  '/ux.css': ['ux.css', 'text/css; charset=utf-8'], '/polish.css': ['polish.css', 'text/css; charset=utf-8'],
+  '/ux-polish.js': ['ux-polish.js', 'text/javascript; charset=utf-8'], '/settings-diff.js': ['settings-diff.js', 'text/javascript; charset=utf-8'],
+  '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
   '/status.js': ['status.js', 'text/javascript; charset=utf-8'], '/status.html': ['status.html', 'text/html; charset=utf-8'],
 };
 const SECURITY = {
   'content-security-policy':
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   'x-frame-options': 'DENY',
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
@@ -414,7 +417,9 @@ export function createApp({
       send,
       HttpError,
       maxConfigBody: MAX_CONFIG_BODY,
+      monitor, versionWatcher, bus, securityHeaders: SECURITY,
     };
+    if (await handleUxRoutes(req, res, path, method, url, routeCtx)) return;
     if (await handleDoctorAndConfigRoutes(req, res, path, method, url, routeCtx)) return;
 
     if (path === '/api/monitor/summary' && method === 'GET') {
