@@ -11,7 +11,6 @@ All contributors and AI agents must follow them when changing code or documentat
   - When manual server action is required (for example missing `sudoers` rule or `allowDoctorFix` disabled), show a short explanation plus a copyable command block (`renderCommandCopyBar`).
 - **Pre-flight over post-mortem.** Warn the user *before* they click Save when a file is already known to be non-writable (e.g. opening Settings checks `writable` from `GET /api/config` and `GET /api/doctor`).
 - **i18n parity (`en` + `ru`).** Every user-facing string added to `web/i18n.js` must be added to both `en` and `ru` dictionaries in the same change.
-- **Selectable, copyable error toasts.** Error toasts must remain interactive (`pointer-events: auto; user-select: text`), pause auto-dismiss on hover/focus, and provide Copy and Close buttons.
 - **Reuse existing icons and theme tokens.** Use icon names defined in `web/icons.js` (e.g. `alertTriangle`, `wrench`, `copy`) and CSS variables from `web/style.css` (`--warn`, `--bad`, `--ok`, `--surface`, `--line`, `--radius`).
 
 ## 2. Single Source of Truth — Permission Matrix
