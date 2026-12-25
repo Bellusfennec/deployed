@@ -1,24 +1,4 @@
-/* Monitor & Public Status Page enhancements — flat monospace terminal aesthetic with crisp motion */
-
-@keyframes term-fade-up {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes scan-pulse {
-  0%, 100% { opacity: 0.45; }
-  50% { opacity: 1; }
-}
-
-/* Staggered terminal reveal */
-.mon-reveal .vcard,
-.mon-reveal .grp,
-.status-card {
-  animation: term-fade-up 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
-.status-card:nth-child(2) { animation-delay: 0.04s; }
-.status-card:nth-child(3) { animation-delay: 0.08s; }
-.status-card:nth-child(4) { animation-delay: 0.12s; }
+/* Monitor & Public Status Page enhancements — calm flat monospace terminal aesthetic */
 
 /* Monitor SLA strip */
 .sla-strip {
@@ -49,37 +29,17 @@
 .sla-item.warn b { color: var(--warn); }
 .sla-item.bad b { color: var(--bad); }
 
-/* Live scan countdown bar */
 .scan-meta {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   font-size: 11px;
   color: var(--mute);
   font-variant-numeric: tabular-nums;
 }
-
-.scan-ring {
-  width: 15px;
-  height: 15px;
-  transform: rotate(-90deg);
-  flex-shrink: 0;
-}
-.scan-ring-bg {
-  fill: none;
-  stroke: var(--line);
-  stroke-width: 2;
-}
-.scan-ring-fg {
-  fill: none;
-  stroke: var(--acc);
-  stroke-width: 2;
-  stroke-linecap: round;
-  transition: stroke-dashoffset 0.9s linear;
-}
-.sla-ico-ok { color: var(--ok); animation: scan-pulse 3.2s ease-in-out infinite; }
-.sla-ico-bad { color: var(--bad); animation: scan-pulse 1.5s ease-in-out infinite; }
-.deg-ico { color: var(--warn); margin-left: 4px; animation: scan-pulse 1.6s ease-in-out infinite; }
+.sla-ico-ok { color: var(--ok); }
+.sla-ico-bad { color: var(--bad); }
+.deg-ico { color: var(--warn); margin-left: 4px; }
 
 /* Check row extras: p95, degradation badge, last error chip */
 .chk-meta-row {
@@ -127,20 +87,17 @@
   margin-left: 6px;
 }
 
-/* Compact aligned check rows with fixed-width mini-strip + logbar grouping + first-deploy card */
+/* Razor-sharp aligned check rows (all % and strips line up on one vertical axis) */
 @media (min-width: 701px) {
   .chk {
-    grid-template-columns: minmax(0, 1.05fr) auto 42px minmax(112px, 1.15fr);
-    gap: 4px 10px;
-    padding: 5px 0;
-    border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
-  }
-  .grp > .chk:first-of-type {
-    border-top: 0;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr) 44px 128px;
+    gap: 3px 10px;
+    padding: 2px 0;
   }
   .chk .strip {
-    width: 100%;
-    height: 20px;
+    width: 128px;
+    height: 18px;
+    justify-self: end;
   }
 }
 .chk .chk-meta-row {
@@ -148,10 +105,6 @@
 }
 .logbar-left {
   gap: 6px 10px;
-}
-.logbar-left .log-filter {
-  border-left: 1px solid var(--line);
-  margin-left: 2px;
 }
 .first-deploy-card {
   display: flex;
@@ -166,11 +119,13 @@
   font-size: 12px;
 }
 
-/* Balanced 2-col Monitor banner chains and Deploy total card */
-.banner .chains {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-  gap: 6px 14px;
+/* 2-col Monitor banner chains only on wide screens so nodes never wrap awkwardly */
+@media (min-width: 1280px) {
+  .banner .chains {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 16px;
+  }
 }
 
 #charts .card.main {
@@ -340,11 +295,4 @@
   white-space: nowrap;
 }
 
-.dot.maintenance { background: var(--acc); animation: scan-pulse 1.8s ease-in-out infinite; }
-
-@media (prefers-reduced-motion: reduce) {
-  .mon-reveal .vcard, .mon-reveal .grp, .status-card, .dot.maintenance, .sla-ico-ok, .sla-ico-bad, .deg-ico {
-    animation: none !important;
-  }
-  .scan-ring-fg { transition: none !important; }
-}
+.dot.maintenance { background: var(--acc); }

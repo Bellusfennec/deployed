@@ -3,7 +3,6 @@ import { fmtDateTime, fmtNowTime, fmtRelative, fmtSec, fmtTime, getLang, setLang
 import { icon } from './icons.js';
 import { analyzeRunLog, computeRunProgress } from './log-analysis.js';
 import { createWowStage, renderMonitor } from './monitor.js';
-import { createScanProgressBar } from './monitor-ux.js';
 import { initModals, openDeployRefModal, openDiskModal, openEnvEditorModal, openNginxSnippetModal, openSelfUpdateModal } from './modals.js';
 import { settingsView } from './settings.js';
 import { createActionMenu, describeCron, openConfirmModal, renderEmptyPanelView } from './ux-helpers.js';
@@ -2016,9 +2015,7 @@ function monitorView(projectId, hdr) {
     t('deployMarkers'),
   );
   const recheckBtn = h('button', { type: 'button', class: 'btn' }, icon('refresh', 'ico-sm'), t('recheck').replace(/^↻\s*/u, ''));
-  const scanSlot = h('span', { class: 'scan-slot', style: 'margin-left:auto' });
-  let scanBar = null;
-  const ctrl = h('div', { class: 'mon-ctrl' }, rngBox, stripBox, vitalBox, deployToggleBtn, recheckBtn, scanSlot);
+  const ctrl = h('div', { class: 'mon-ctrl' }, rngBox, stripBox, vitalBox, deployToggleBtn, recheckBtn);
   const body = h('div', { class: 'mon' });
   const root = h('main', null, ctrl, body);
 
@@ -2294,9 +2291,6 @@ function monitorView(projectId, hdr) {
       writeCache(range, data);
       wowStage = null;
       redraw({ animateReveal: !hasRenderedReal, stale: false });
-      scanBar?.destroy();
-      scanBar = createScanProgressBar(data.interval, Date.now());
-      scanSlot.replaceChildren(scanBar.el);
       hasRenderedReal = true;
       hdr.setConnState('online');
       scheduleNext(15000);
@@ -2319,7 +2313,6 @@ function monitorView(projectId, hdr) {
       clearTimeout(pollTimer);
       clearTimeout(recoverHudTimer);
       clearInterval(countdownTimer);
-      scanBar?.destroy();
     },
   };
 }
