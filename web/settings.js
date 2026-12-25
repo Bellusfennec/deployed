@@ -2,12 +2,13 @@ import { fmtDateTime, fmtRelative, t } from './i18n.js';
 import { icon } from './icons.js';
 import { h, helpTip, showToast } from './views.js';
 import { maintNginxStatus, openNginxSnippetModal, renderCommandCopyBar, renderDoctorReport } from './modals.js';
-import { collapsibleSection, createServerWarningsController, openPresetPickerModal, snapshotCriticalConfig } from './settings-ux.js';
+import { collapsibleSection, createServerWarningsController, createSettingsSearchInput, openPresetPickerModal, preserveOpenSections, snapshotCriticalConfig } from './settings-ux.js';
 import { createProjectFromPreset, openConfirmModal } from './ux-helpers.js';
 export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTimezone, setGuardLeave }) {
   let meta = getMeta();
   let mode = 'form'; // 'form' | 'json'
   let formTab = (meta?.projects?.length ?? 0) === 0 ? 'projects' : 'server'; // 'server' | 'monitor' | 'projects'
+  let activeProjIdx = 0; // index into rawCfg.projects, or -1 for all
   let rawCfg = null;
   let savedSnapshotJson = '';
   let initialCriticalSnap = '';
@@ -38,43 +39,32 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
   const jsonTabBtn = h('button', { type: 'button', onclick: () => switchMode('json') }, icon('code', 'ico-sm'), t('tabJson'));
   const segTabs = h('div', { class: 'seg-tabs' }, formTabBtn, jsonTabBtn);
 
-  const subTabBtns = ['server', 'monitor', 'projects', 'jobs', 'fleet'].map((key) =>
-    h(
+  const subTabKeys = ['server', 'monitor', 'projects', 'jobs', 'fleet'];
+  const subTabCounts = {};
+  const subTabBtns = subTabKeys.map((key) => {
+    const countEl = ['projects', 'jobs', 'fleet'].includes(key) ? h('span', { class: 'tab-count' }) : null;
+    if (countEl) subTabCounts[key] = countEl;
+    return h(
       'button',
       {
         type: 'button',
         class: key === formTab ? 'active' : '',
         onclick: () => {
           formTab = key;
-          subTabBtns.forEach((b, idx) => b.classList.toggle('active', ['server', 'monitor', 'projects', 'jobs', 'fleet'][idx] === formTab));
+          subTabBtns.forEach((b, idx) => b.classList.toggle('active', subTabKeys[idx] === formTab));
           syncFormTabVisibility();
         },
       },
-      icon(
-        key === 'server'
-          ? 'server'
-          : key === 'monitor'
-            ? 'activity'
-            : key === 'jobs'
-              ? 'clock'
-              : key === 'fleet'
-                ? 'globe'
-                : 'box',
-        'ico-sm',
-      ),
-      t(
-        key === 'server'
-          ? 'settingsTabServer'
-          : key === 'monitor'
-            ? 'settingsTabMonitor'
-            : key === 'jobs'
-              ? 'settingsTabJobs'
-              : key === 'fleet'
-                ? 'settingsTabFleet'
-                : 'settingsTabProjects',
-      ),
-    ),
-  );
+      icon(key === 'server' ? 'server' : key === 'monitor' ? 'activity' : key === 'jobs' ? 'clock' : key === 'fleet' ? 'globe' : 'box', 'ico-sm'),
+      t(key === 'server' ? 'settingsTabServer' : key === 'monitor' ? 'settingsTabMonitor' : key === 'jobs' ? 'settingsTabJobs' : key === 'fleet' ? 'settingsTabFleet' : 'settingsTabProjects'),
+      countEl,
+    );
+  });
+  const updateSubTabCounts = () => {
+    if (subTabCounts.projects) subTabCounts.projects.textContent = `(${rawCfg?.projects?.length ?? 0})`;
+    if (subTabCounts.jobs) subTabCounts.jobs.textContent = `(${rawCfg?.jobs?.length ?? 0})`;
+    if (subTabCounts.fleet) subTabCounts.fleet.textContent = `(${rawCfg?.fleet?.nodes?.length ?? 0})`;
+  };
   const formSubTabs = h('div', { class: 'seg-tabs settings-subtabs' }, ...subTabBtns);
 
   const fmtBtn = h('button', {
@@ -898,7 +888,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
         colorPalette,
         subSection(t('linksSection'), (ui.links || []).length, linksBox),
         subSection(t('logRulesSection'), (ui.logRules || []).length, rulesBox),
-      ), { open: true }),
+      ), { open: true, secKey: 'srv-ui' }),
       collapsibleSection(t('settingsSecNet'), 'shieldCheck', h('div', null,
         h('div', { class: 'form-grid' },
           h('div', { class: 'form-row' }, h('label', null, t('authMode')), authSel),
@@ -909,7 +899,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
           h('div', { class: 'form-row span-2' }, h('label', null, t('allowedHosts'), helpTip(t('helpAllowedHosts'))), hostsIn),
         ),
         h('div', { class: 'prefs-row' }, h('label', { class: 'form-check' }, trustProxyIn, t('trustProxy'), helpTip(t('helpTrustProxy')))),
-      ), { open: true }),
+      ), { open: true, secKey: 'srv-net' }),
       collapsibleSection(t('settingsSecDaemon'), 'server', h('div', null,
         h('div', { class: 'form-grid' },
           h('div', { class: 'form-row' }, h('label', null, t('dataDir'), helpTip(t('helpDataDir'))), dataDirIn),
@@ -919,7 +909,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
           h('label', { class: 'form-check' }, autoRel, t('autoReload'), helpTip(t('helpAutoReload'))),
           h('label', { class: 'form-check' }, webUp, t('webUpdate'), helpTip(t('helpAllowWebUpdate'))),
         ),
-      ), { open: false }),
+      ), { open: false, secKey: 'srv-daemon' }),
     );
 
     const pubStatusObj =
@@ -929,79 +919,19 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
           ? { enabled: true }
           : { enabled: false };
     mon.publicStatus = pubStatusObj;
-    const pubStatusBox = h(
-      'div',
-      { class: 'form-grid' },
-      h(
-        'div',
-        { class: 'form-row span-2' },
-        h(
-          'label',
-          { class: 'form-check' },
-          h('input', {
-            type: 'checkbox',
-            checked: pubStatusObj.enabled === true,
-            onchange: (e) => {
-              pubStatusObj.enabled = e.target.checked;
-            },
-          }),
-          t('publicStatusEnabled'),
-        ),
-      ),
-      h(
-        'div',
-        { class: 'form-row' },
-        h('label', null, t('publicStatusTitle')),
-        h('input', {
-          type: 'text',
-          value: pubStatusObj.title || '',
-          placeholder: ui.title || 'Status',
-          oninput: (e) => {
-            if (e.target.value.trim()) pubStatusObj.title = e.target.value.trim();
-            else delete pubStatusObj.title;
-          },
-        }),
-      ),
-      h(
-        'div',
-        { class: 'form-row' },
-        h('label', null, t('publicStatusDesc')),
-        h('input', {
-          type: 'text',
-          value: pubStatusObj.description || '',
-          placeholder: 'Service status & uptime',
-          oninput: (e) => {
-            if (e.target.value.trim()) pubStatusObj.description = e.target.value.trim();
-            else delete pubStatusObj.description;
-          },
-        }),
-      ),
-      h(
-        'div',
-        { class: 'form-row span-2' },
-        h(
-          'div',
-          { class: 'k-ico' },
-          h('a', { class: 'btn ghost', href: 'status', target: '_blank', rel: 'noopener noreferrer' }, icon('externalLink', 'ico-sm'), t('statusOpenLink')),
-          h(
-            'button',
-            {
-              type: 'button',
-              class: 'btn ghost',
-              onclick: () => {
-                const pid = rawCfg.projects?.[0]?.id;
-                const base = `${location.origin}${location.pathname.replace(/\/+$/u, '')}`;
-                const md = pid
-                  ? `![${pid} status](${base}/api/badge/${encodeURIComponent(pid)}.svg)`
-                  : `![status](${base}/api/badge.svg)`;
-                navigator.clipboard?.writeText(md).then(() => showToast(t('badgeCopied'), 'ok')).catch(() => {});
-              },
-            },
-            icon('copy', 'ico-sm'),
-            t('copyBadge'),
-          ),
-        ),
-      ),
+    const pubStatusDetails = pubStatusObj.enabled === true
+      ? [
+          h('div', { class: 'form-row' }, h('label', null, t('publicStatusTitle')), h('input', { type: 'text', value: pubStatusObj.title || '', placeholder: ui.title || 'Status', oninput: (e) => { if (e.target.value.trim()) pubStatusObj.title = e.target.value.trim(); else delete pubStatusObj.title; } })),
+          h('div', { class: 'form-row' }, h('label', null, t('publicStatusDesc')), h('input', { type: 'text', value: pubStatusObj.description || '', placeholder: 'Service status & uptime', oninput: (e) => { if (e.target.value.trim()) pubStatusObj.description = e.target.value.trim(); else delete pubStatusObj.description; } })),
+          h('div', { class: 'form-row span-2' }, h('div', { class: 'k-ico' },
+            h('a', { class: 'btn ghost', href: 'status', target: '_blank', rel: 'noopener noreferrer' }, icon('externalLink', 'ico-sm'), t('statusOpenLink')),
+            h('button', { type: 'button', class: 'btn ghost', onclick: () => { const pid = rawCfg.projects?.[0]?.id; const base = `${location.origin}${location.pathname.replace(/\/+$/u, '')}`; const md = pid ? `![${pid} status](${base}/api/badge/${encodeURIComponent(pid)}.svg)` : `![status](${base}/api/badge.svg)`; navigator.clipboard?.writeText(md).then(() => showToast(t('badgeCopied'), 'ok')).catch(() => {}); } }, icon('copy', 'ico-sm'), t('copyBadge')),
+          )),
+        ]
+      : [];
+    const pubStatusBox = h('div', { class: 'form-grid' },
+      h('div', { class: 'form-row span-2' }, h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: pubStatusObj.enabled === true, onchange: (e) => { pubStatusObj.enabled = e.target.checked; renderForm(); } }), t('publicStatusEnabled'))),
+      ...pubStatusDetails,
     );
 
     const monitorCard = h(
@@ -1021,12 +951,12 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
         h('label', { class: 'form-check' }, monEn, t('monEnabled')),
         h('label', { class: 'form-check' }, monGwEn, t('monGateway'), helpTip(t('helpMonGateway'))),
       ),
-      subSection(t('monHostSection'), monHost.enabled !== false ? 1 : 0, hostBox),
-      subSection(t('monExternalSection'), monExt.enabled !== false ? 1 : 0, extBox),
-      subSection(t('monLanTargetsSection'), (mon.lanTargets || []).length, lanBox),
-      subSection(t('publicStatusSection'), pubStatusObj.enabled ? 1 : 0, pubStatusBox),
-      subSection(t('globalUnitsSection'), (mon.units || []).length, gUnitsBox),
-      subSection(t('globalLogsSection'), Object.keys(mon.logs || {}).length, gLogsBox),
+      collapsibleSection(t('monHostSection'), 'cpu', hostBox, { secKey: 'mon-host', open: monHost.enabled !== false }),
+      collapsibleSection(t('monExternalSection'), 'globe', extBox, { secKey: 'mon-ext' }),
+      collapsibleSection(t('monLanTargetsSection'), 'server', lanBox, { secKey: 'mon-lan', badge: (mon.lanTargets || []).length || null }),
+      collapsibleSection(t('publicStatusSection'), 'shieldCheck', pubStatusBox, { secKey: 'mon-pub', badge: pubStatusObj.enabled ? 'on' : null }),
+      collapsibleSection(t('globalUnitsSection'), 'terminal', gUnitsBox, { secKey: 'mon-units', badge: (mon.units || []).length || null }),
+      collapsibleSection(t('globalLogsSection'), 'fileText', gLogsBox, { secKey: 'mon-logs', badge: Object.keys(mon.logs || {}).length || null }),
     );
 
     const projCards = (rawCfg.projects || []).map((p, pIdx) => {
@@ -1226,77 +1156,71 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
       return h(
         'section',
         { class: 'form-card' },
-        h(
-          'h3',
-          null,
-          h('span', { class: 'k-ico' }, icon('box', 'ico-sm'), `${p.id || 'project'}`),
-          rawCfg.projects.length > 0
-            ? h('button', { type: 'button', class: 'btn ghost danger-hover', onclick: async () => { if (!(await openConfirmModal({ title: t('confirmDeleteProjTitle', p.id || 'project'), consequence: t('confirmDeleteProjDesc'), danger: true }))) return; rawCfg.projects.splice(pIdx, 1); renderForm(); setDirty(true); } }, icon('trash', 'ico-sm'), t('remove'))
-            : null,
+        h('h3', null,
+          h('span', { class: 'k-ico' }, icon('box', 'ico-sm'), `${p.id || 'project'}`, h('span', { class: 'pill muted small' }, `${strat} · ${p.branch || 'main'}`)),
+          h('button', { type: 'button', class: 'btn ghost danger-hover', onclick: async () => { if (!(await openConfirmModal({ title: t('confirmDeleteProjTitle', p.id || 'project'), consequence: t('confirmDeleteProjDesc'), danger: true }))) return; rawCfg.projects.splice(pIdx, 1); if (activeProjIdx >= rawCfg.projects.length) activeProjIdx = Math.max(0, rawCfg.projects.length - 1); renderForm(); setDirty(true); } }, icon('trash', 'ico-sm'), t('remove')),
         ),
-        h(
-          'div',
-          { class: 'form-grid' },
+        h('div', { class: 'form-grid' },
           h('div', { class: 'form-row' }, h('label', null, t('projName')), h('input', { type: 'text', value: p.name || p.id || '', oninput: (e) => { p.name = e.target.value; } })),
-          h('div', { class: 'form-row span-2' }, h('label', null, t('projRepo')), h('input', { type: 'text', value: p.repo || '', oninput: (e) => { p.repo = e.target.value; } })),
           h('div', { class: 'form-row' }, h('label', null, t('projBranch')), h('input', { type: 'text', value: p.branch || 'main', oninput: (e) => { p.branch = e.target.value; } })),
-          h('div', { class: 'form-row' }, h('label', null, t('pollSeconds'), helpTip(t('helpPollSeconds'))), h('input', { type: 'number', min: '5', value: String(p.pollSeconds ?? 30), oninput: (e) => { p.pollSeconds = Number(e.target.value) || 30; } })),
-          h('div', { class: 'form-row' }, h('label', null, t('keepRunsLabel'), helpTip(t('helpKeepRuns'))), h('input', { type: 'number', min: '1', value: String(p.keepRuns ?? 50), oninput: (e) => { p.keepRuns = Math.max(1, Number(e.target.value) || 50); } })),
-          h(
-            'div',
-            { class: 'form-row' },
-            h('label', null, t('projStrategy'), helpTip(t('helpStrategy'))),
-            h(
-              'select',
-              {
-                onchange: (e) => {
-                  p.strategy = e.target.value;
-                  if (p.strategy === 'releases') p.release = p.release || { dir: `/var/www/${p.id}` };
-                  else p.workdir = p.workdir || `/opt/${p.id}`;
-                  renderForm();
-                },
-              },
-              h('option', { value: 'command', selected: strat === 'command' }, 'command'),
-              h('option', { value: 'releases', selected: strat === 'releases' }, 'releases'),
-            ),
-          ),
-          h(
-            'div',
-            { class: 'form-row' },
-            h('label', null, t('autoRollback'), helpTip(t('helpAutoRollback'))),
-            h(
-              'select',
-              { onchange: (e) => { p.autoRollback = e.target.value; } },
-              ...['onHealthFail', 'onStepFail', 'off'].map((v) => h('option', { value: v, selected: (p.autoRollback || 'onHealthFail') === v }, v)),
-            ),
-          ),
-          h('div', { class: 'form-row' }, h('label', null, t('primaryUnit'), helpTip(t('helpPrimaryUnit'))), h('input', { type: 'text', value: p.primaryUnit || '', placeholder: `${p.id}.service`, oninput: (e) => { if (e.target.value) p.primaryUnit = e.target.value; else delete p.primaryUnit; } })),
-          h('div', { class: 'form-row' }, h('label', null, t('sshKey')), h('input', { type: 'text', value: p.sshKey || '', placeholder: '/home/deploy/.ssh/key', oninput: (e) => { if (e.target.value) p.sshKey = e.target.value; else delete p.sshKey; } })),
-          h('div', { class: 'form-row' }, h('label', null, t('envFileLabel')), h('input', { type: 'text', value: p.envFile || '', placeholder: `/opt/${p.id}/.env`, oninput: (e) => { if (e.target.value.trim()) p.envFile = e.target.value.trim(); else delete p.envFile; } })),
+          h('div', { class: 'form-row span-2' }, h('label', null, t('projRepo')), h('input', { type: 'text', value: p.repo || '', oninput: (e) => { p.repo = e.target.value; } })),
+          h('div', { class: 'form-row' }, h('label', null, t('projStrategy'), helpTip(t('helpStrategy'))), h('select', { onchange: (e) => { p.strategy = e.target.value; if (p.strategy === 'releases') p.release = p.release || { dir: `/var/www/${p.id}` }; else p.workdir = p.workdir || `/opt/${p.id}`; renderForm(); } }, h('option', { value: 'command', selected: strat === 'command' }, 'command'), h('option', { value: 'releases', selected: strat === 'releases' }, 'releases'))),
           strat === 'command'
-            ? h('div', { class: 'form-row span-2' }, h('label', null, t('projWorkdir')), h('input', { type: 'text', value: p.workdir || '', oninput: (e) => { p.workdir = e.target.value; } }))
-            : h('div', { class: 'form-row span-2' }, h('label', null, t('projReleaseDir')), h('input', { type: 'text', value: rel.dir || '', oninput: (e) => { rel.dir = e.target.value; } })),
+            ? h('div', { class: 'form-row' }, h('label', null, t('projWorkdir')), h('input', { type: 'text', value: p.workdir || '', oninput: (e) => { p.workdir = e.target.value; } }))
+            : h('div', { class: 'form-row' }, h('label', null, t('projReleaseDir')), h('input', { type: 'text', value: rel.dir || '', oninput: (e) => { rel.dir = e.target.value; } })),
           strat === 'releases' ? h('div', { class: 'form-row' }, h('label', null, t('releaseLink')), h('input', { type: 'text', value: rel.link || 'current', oninput: (e) => { rel.link = e.target.value || 'current'; } })) : null,
           strat === 'releases' ? h('div', { class: 'form-row' }, h('label', null, t('releaseKeep')), h('input', { type: 'number', min: '2', value: String(rel.keep ?? 3), oninput: (e) => { rel.keep = Math.max(2, Number(e.target.value) || 3); } })) : null,
           strat === 'releases' ? h('div', { class: 'form-row span-2' }, h('label', null, t('releaseRestart')), h('input', { type: 'text', value: rel.restart || '', placeholder: 'sudo systemctl restart app', oninput: (e) => { if (e.target.value.trim()) rel.restart = e.target.value.trim(); else delete rel.restart; } })) : null,
-          h('div', { class: 'form-row span-2' }, h('label', null, t('healthUrl'), helpTip(t('helpHealthUrl'))), h('input', {
-            type: 'text', value: relHealth.url || '', placeholder: 'http://127.0.0.1:3000/health',
-            oninput: (e) => { const v = e.target.value.trim(); const had = Boolean(rel.health?.url); if (v) rel.health = { ...(rel.health || {}), url: v }; else delete rel.health; if (Boolean(v) !== had) renderForm(); },
-          })),
-          relHealth.url ? h('div', { class: 'form-row' }, h('label', null, t('healthStatus')), h('input', { type: 'number', value: String(relHealth.status ?? 200), oninput: (e) => { if (rel.health) rel.health.status = Number(e.target.value) || 200; } })) : null,
-          relHealth.url ? h('div', { class: 'form-row' }, h('label', null, t('healthTimeout')), h('input', { type: 'number', min: '1', value: String(relHealth.timeoutSec ?? 90), oninput: (e) => { if (rel.health) rel.health.timeoutSec = Number(e.target.value) || 90; } })) : null,
-          relHealth.url ? h('div', { class: 'form-row' }, h('label', null, t('healthInterval')), h('input', { type: 'number', min: '1', value: String(relHealth.intervalSec ?? 2), oninput: (e) => { if (rel.health) rel.health.intervalSec = Number(e.target.value) || 2; } })) : null,
-          relHealth.url ? h('div', { class: 'form-row' }, h('label', null, t('healthContains')), h('input', { type: 'text', value: relHealth.contains || '', placeholder: 'ok', oninput: (e) => { if (!rel.health) return; if (e.target.value) rel.health.contains = e.target.value; else delete rel.health.contains; } })) : null,
         ),
-        h(
-          'div',
-          { class: 'prefs-row' },
+        h('div', { class: 'prefs-row' },
           h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.autoDeploy !== false, onchange: (e) => { p.autoDeploy = e.target.checked; } }), t('projAutoDeploy')),
           h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.confirmDeploy === true, onchange: (e) => { p.confirmDeploy = e.target.checked; } }), t('confirmDeployLabel'), helpTip(t('helpConfirmDeploy'))),
-          h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.submodules === true, onchange: (e) => { p.submodules = e.target.checked; } }), t('submodulesLabel'), helpTip(t('helpSubmodules'))),
-          h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.allowEnvEdit !== false, onchange: (e) => { p.allowEnvEdit = e.target.checked; } }), t('allowEnvEditLabel'), helpTip(t('helpAllowEnvEdit'))),
         ),
-        (() => {
+        collapsibleSection(t('projGroupDeploy'), 'rocket', h('div', null,
+          h('div', { class: 'form-grid' },
+            h('div', { class: 'form-row' }, h('label', null, t('autoRollback'), helpTip(t('helpAutoRollback'))), h('select', { onchange: (e) => { p.autoRollback = e.target.value; } }, ...['onHealthFail', 'onStepFail', 'off'].map((v) => h('option', { value: v, selected: (p.autoRollback || 'onHealthFail') === v }, v)))),
+            h('div', { class: 'form-row' }, h('label', null, t('healthUrl'), helpTip(t('helpHealthUrl'))), h('input', { type: 'text', value: relHealth.url || '', placeholder: 'http://127.0.0.1:3000/health', oninput: (e) => { const v = e.target.value.trim(); const had = Boolean(rel.health?.url); if (v) rel.health = { ...(rel.health || {}), url: v }; else delete rel.health; if (Boolean(v) !== had) renderForm(); } })),
+            relHealth.url ? h('div', { class: 'form-row' }, h('label', null, t('healthStatus')), h('input', { type: 'number', value: String(relHealth.status ?? 200), oninput: (e) => { if (rel.health) rel.health.status = Number(e.target.value) || 200; } })) : null,
+            relHealth.url ? h('div', { class: 'form-row' }, h('label', null, t('healthTimeout')), h('input', { type: 'number', min: '1', value: String(relHealth.timeoutSec ?? 90), oninput: (e) => { if (rel.health) rel.health.timeoutSec = Number(e.target.value) || 90; } })) : null,
+            relHealth.url ? h('div', { class: 'form-row' }, h('label', null, t('healthInterval')), h('input', { type: 'number', min: '1', value: String(relHealth.intervalSec ?? 2), oninput: (e) => { if (rel.health) rel.health.intervalSec = Number(e.target.value) || 2; } })) : null,
+            relHealth.url ? h('div', { class: 'form-row' }, h('label', null, t('healthContains')), h('input', { type: 'text', value: relHealth.contains || '', placeholder: 'ok', oninput: (e) => { if (!rel.health) return; if (e.target.value) rel.health.contains = e.target.value; else delete rel.health.contains; } })) : null,
+          ),
+          stepsBox, preBox, postBox, rbBox,
+        ), { secKey: `p-${pIdx}-deploy`, open: (rawCfg.projects.length === 1 || activeProjIdx === pIdx), badge: (p.steps || []).length || null }),
+        collapsibleSection(t('projGroupAccess'), 'key', h('div', null,
+          h('div', { class: 'form-grid' },
+            h('div', { class: 'form-row' }, h('label', null, t('pollSeconds'), helpTip(t('helpPollSeconds'))), h('input', { type: 'number', min: '5', value: String(p.pollSeconds ?? 30), oninput: (e) => { p.pollSeconds = Number(e.target.value) || 30; } })),
+            h('div', { class: 'form-row' }, h('label', null, t('keepRunsLabel'), helpTip(t('helpKeepRuns'))), h('input', { type: 'number', min: '1', value: String(p.keepRuns ?? 50), oninput: (e) => { p.keepRuns = Math.max(1, Number(e.target.value) || 50); } })),
+            h('div', { class: 'form-row' }, h('label', null, t('sshKey')), h('input', { type: 'text', value: p.sshKey || '', placeholder: '/home/deploy/.ssh/key', oninput: (e) => { if (e.target.value) p.sshKey = e.target.value; else delete p.sshKey; } })),
+            h('div', { class: 'form-row' }, h('label', null, t('envFileLabel')), h('input', { type: 'text', value: p.envFile || '', placeholder: `/opt/${p.id}/.env`, oninput: (e) => { if (e.target.value.trim()) p.envFile = e.target.value.trim(); else delete p.envFile; } })),
+          ),
+          h('div', { class: 'prefs-row' },
+            h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.submodules === true, onchange: (e) => { p.submodules = e.target.checked; } }), t('submodulesLabel'), helpTip(t('helpSubmodules'))),
+            h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: p.allowEnvEdit !== false, onchange: (e) => { p.allowEnvEdit = e.target.checked; } }), t('allowEnvEditLabel'), helpTip(t('helpAllowEnvEdit'))),
+          ),
+          subSection(t('envSection'), Object.keys(p.env || {}).length, envBox),
+        ), { secKey: `p-${pIdx}-access`, badge: Object.keys(p.env || {}).length || null }),
+        collapsibleSection(t('projGroupOps'), 'terminal', h('div', null,
+          h('div', { class: 'form-row' }, h('label', null, t('primaryUnit'), helpTip(t('helpPrimaryUnit'))), h('input', { type: 'text', value: p.primaryUnit || '', placeholder: `${p.id}.service`, oninput: (e) => { if (e.target.value) p.primaryUnit = e.target.value; else delete p.primaryUnit; } })),
+          subSection(t('unitsSection'), (p.units || []).length, pUnitsBox),
+          subSection(t('logsSection'), Object.keys(p.logs || {}).length, pLogsBox),
+          (() => {
+            const actionsBox = h('div', { class: 'form-sub-body' });
+            const drawActions = () => {
+              const list = (p.actions = Array.isArray(p.actions) ? p.actions : []);
+              actionsBox.replaceChildren(
+                ...list.map((a, aIdx) => {
+                  const idIn = h('input', { type: 'text', value: a.id || '', placeholder: t('actionId'), oninput: (e) => { a.id = e.target.value.trim(); } });
+                  const labelIn = h('input', { type: 'text', value: a.label || '', placeholder: t('actionLabel'), oninput: (e) => { a.label = e.target.value; if (!a.id || /^act-\d+$/u.test(a.id)) { const slug = e.target.value.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 32); if (slug) { a.id = slug; idIn.value = slug; } } } });
+                  return h('div', { class: 'kv-row' }, idIn, labelIn, h('input', { type: 'text', value: a.run || '', placeholder: t('actionCmd'), oninput: (e) => { a.run = e.target.value; } }), h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: a.confirm === true, onchange: (e) => { a.confirm = e.target.checked; } }), t('actionConfirm')), h('button', { type: 'button', class: 'btn ghost icon-only', onclick: () => { list.splice(aIdx, 1); drawActions(); } }, icon('trash', 'ico-sm')));
+                }),
+                h('button', { type: 'button', class: 'btn ghost', onclick: () => { list.push({ id: `act-${list.length + 1}`, label: 'Action', run: '', confirm: false }); drawActions(); } }, icon('plus', 'ico-sm'), t('addAction')),
+              );
+            };
+            drawActions();
+            return subSection(t('actionsSection'), (p.actions || []).length, actionsBox);
+          })(),
+          (() => {
           const maintBody = h('div', { class: 'form-sub-body' });
           const drawMaint = () => {
             const rawM = p.maintenance === true ? { enabled: true } : (p.maintenance && typeof p.maintenance === 'object' ? p.maintenance : null);
@@ -1510,74 +1434,25 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
           const mCount = p.maintenance === true || p.maintenance?.enabled ? 1 : 0;
           return subSection(t('maintSection'), mCount, maintBody);
         })(),
-        preBox,
-        stepsBox,
-        postBox,
-        rbBox,
-        (() => {
-          const actionsBox = h('div', { class: 'form-sub-body' });
-          const drawActions = () => {
-            const list = (p.actions = Array.isArray(p.actions) ? p.actions : []);
-            actionsBox.replaceChildren(
-              ...list.map((a, aIdx) => {
-                const idIn = h('input', { type: 'text', value: a.id || '', placeholder: t('actionId'), oninput: (e) => { a.id = e.target.value.trim(); } });
-                const labelIn = h('input', {
-                  type: 'text',
-                  value: a.label || '',
-                  placeholder: t('actionLabel'),
-                  oninput: (e) => {
-                    a.label = e.target.value;
-                    if (!a.id || /^act-\d+$/u.test(a.id)) {
-                      const slug = e.target.value.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 32);
-                      if (slug) {
-                        a.id = slug;
-                        idIn.value = slug;
-                      }
-                    }
-                  },
-                });
-                return h(
-                  'div',
-                  { class: 'kv-row' },
-                  idIn,
-                  labelIn,
-                  h('input', { type: 'text', value: a.run || '', placeholder: t('actionCmd'), oninput: (e) => { a.run = e.target.value; } }),
-                  h('label', { class: 'form-check' }, h('input', { type: 'checkbox', checked: a.confirm === true, onchange: (e) => { a.confirm = e.target.checked; } }), t('actionConfirm')),
-                  h('button', { type: 'button', class: 'btn ghost icon-only', onclick: () => { list.splice(aIdx, 1); drawActions(); } }, icon('trash', 'ico-sm')),
-                );
-              }),
-              h('button', {
-                type: 'button',
-                class: 'btn ghost',
-                onclick: () => {
-                  list.push({ id: `act-${list.length + 1}`, label: 'Action', run: '', confirm: false });
-                  drawActions();
-                },
-              }, icon('plus', 'ico-sm'), t('addAction')),
-            );
-          };
-          drawActions();
-          return subSection(t('actionsSection'), (p.actions || []).length, actionsBox);
-        })(),
-        subSection(t('envSection'), Object.keys(p.env || {}).length, envBox),
-        subSection(t('unitsSection'), (p.units || []).length, pUnitsBox),
-        subSection(t('logsSection'), Object.keys(p.logs || {}).length, pLogsBox),
-        renderCheckList(pMon, 'chain', t('monitorChainSection')),
-        renderCheckList(pMon, 'dependencies', t('depsSection')),
-        subSection(t('tlsSection'), (tlsObj.host || tlsObj.warnDays !== undefined) ? 1 : 0, tlsBox),
+        ), { secKey: `p-${pIdx}-ops`, badge: ((p.units || []).length + Object.keys(p.logs || {}).length + (p.actions || []).length + (p.maintenance === true || p.maintenance?.enabled ? 1 : 0)) || null }),
+        collapsibleSection(t('projGroupMon'), 'activity', h('div', null,
+          renderCheckList(pMon, 'chain', t('monitorChainSection')),
+          renderCheckList(pMon, 'dependencies', t('depsSection')),
+          subSection(t('tlsSection'), (tlsObj.host || tlsObj.warnDays !== undefined) ? 1 : 0, tlsBox),
+        ), { secKey: `p-${pIdx}-mon`, badge: ((pMon.chain || []).length + (pMon.dependencies || []).length) || null }),
       );
     });
 
     const addProjBtn = h('button', {
-      type: 'button', class: 'btn',
+      type: 'button', class: 'btn primary',
       onclick: () => openPresetPickerModal((rawCfg.projects || []).map((x) => x.id), (presetId, projId) => {
         rawCfg.projects = rawCfg.projects || [];
         rawCfg.projects.push(createProjectFromPreset(presetId, projId));
+        activeProjIdx = rawCfg.projects.length - 1;
         renderForm();
         setDirty(true);
-        requestAnimationFrame(() => projectsWrapEl?.querySelectorAll('.form-card')?.[rawCfg.projects.length - 1]?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
       }),
-    }, t('addProject').replace(/^\+\s*/u, ''));
+    }, icon('plus', 'ico-sm'), t('addProject').replace(/^\+\s*/u, ''));
 
     const jobsList = (rawCfg.jobs = Array.isArray(rawCfg.jobs) ? rawCfg.jobs : []);
     const jobsBody = h('div', { class: 'form-sub-body' });
@@ -1643,7 +1518,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
               'h3',
               null,
               h('span', { class: 'k-ico' }, icon('clock', 'ico-sm'), j.name || j.id || `job-${jIdx + 1}`),
-              h('button', { type: 'button', class: 'btn ghost danger-hover', onclick: () => { jobsList.splice(jIdx, 1); drawJobsForm(); } }, icon('trash', 'ico-sm'), t('remove')),
+              h('button', { type: 'button', class: 'btn ghost danger-hover', onclick: async () => { if (!(await openConfirmModal({ title: t('confirmDeleteJobTitle', j.name || j.id || `job-${jIdx + 1}`), consequence: t('confirmDeleteJobDesc'), danger: true }))) return; jobsList.splice(jIdx, 1); drawJobsForm(); updateSubTabCounts(); setDirty(true); } }, icon('trash', 'ico-sm'), t('remove')),
             ),
             h(
               'div',
@@ -1687,7 +1562,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
       );
     };
     drawJobsForm();
-    jobsCardEl = h('div', { class: 'settings-pane' }, jobsBody);
+    jobsCardEl = h('div', { class: 'settings-pane' }, h('div', { class: 'settings-pane-hint' }, icon('info', 'ico-sm'), t('jobsTabHint')), jobsBody);
 
     const fleetObj = (rawCfg.fleet = rawCfg.fleet && typeof rawCfg.fleet === 'object' ? rawCfg.fleet : { pollSeconds: 30, nodes: [] });
     fleetObj.nodes = Array.isArray(fleetObj.nodes) ? fleetObj.nodes : [];
@@ -1732,7 +1607,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
               'h3',
               null,
               h('span', { class: 'k-ico' }, icon('server', 'ico-sm'), n.name || n.id || `node-${nIdx + 1}`),
-              h('div', { class: 'k-ico' }, testResEl, testBtn, h('button', { type: 'button', class: 'btn ghost danger-hover', onclick: () => { fleetObj.nodes.splice(nIdx, 1); drawFleetNodes(); } }, icon('trash', 'ico-sm'), t('remove'))),
+              h('div', { class: 'k-ico' }, testResEl, testBtn, h('button', { type: 'button', class: 'btn ghost danger-hover', onclick: async () => { if (!(await openConfirmModal({ title: t('confirmDeleteNodeTitle', n.name || n.id || `node-${nIdx + 1}`), consequence: t('confirmDeleteNodeDesc'), danger: true }))) return; fleetObj.nodes.splice(nIdx, 1); drawFleetNodes(); updateSubTabCounts(); setDirty(true); } }, icon('trash', 'ico-sm'), t('remove'))),
             ),
             h(
               'div',
@@ -1807,6 +1682,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
       'section',
       { class: 'form-card' },
       h('h3', null, h('span', { class: 'k-ico' }, icon('globe', 'ico-sm'), t('settingsTabFleet')), copySnippetBtn),
+      h('div', { class: 'settings-pane-hint' }, icon('info', 'ico-sm'), t('fleetTabHint')),
       h(
         'div',
         { class: 'form-grid' },
@@ -1818,8 +1694,22 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
 
     serverCardEl = serverCard;
     monitorCardEl = monitorCard;
-    projectsWrapEl = h('div', { class: 'settings-pane' }, ...projCards, addProjBtn);
-    formBody.replaceChildren(serverCard, monitorCard, projectsWrapEl, jobsCardEl, fleetCardEl);
+    const pCount = (rawCfg.projects || []).length;
+    if (pCount > 0 && activeProjIdx >= pCount) activeProjIdx = 0;
+    const visibleProjCards = pCount === 0
+      ? [h('div', { class: 'empty-panel-card' }, h('p', { class: 'muted' }, t('projectsEmptyCardHint')))]
+      : activeProjIdx === -1 ? projCards : [projCards[activeProjIdx]];
+    const projPickerBar = pCount > 1
+      ? h('div', { class: 'proj-picker-bar' },
+          ...(rawCfg.projects || []).map((pr, idx) => h('button', { type: 'button', class: `proj-pill${activeProjIdx === idx ? ' active' : ''}`, onclick: () => { activeProjIdx = idx; renderForm(); } }, pr.name || pr.id)),
+          h('button', { type: 'button', class: `proj-pill${activeProjIdx === -1 ? ' active' : ''}`, onclick: () => { activeProjIdx = -1; renderForm(); } }, t('showAllProjects')),
+        )
+      : null;
+    projectsWrapEl = h('div', { class: 'settings-pane' }, projPickerBar, ...visibleProjCards, addProjBtn);
+    preserveOpenSections(formBody, () => {
+      formBody.replaceChildren(serverCard, monitorCard, projectsWrapEl, jobsCardEl, fleetCardEl);
+    });
+    updateSubTabCounts();
     for (const inp of formBody.querySelectorAll('input')) {
       if (inp.type === 'checkbox' || inp.type === 'radio') continue;
       inp.autocomplete = inp.type === 'password' ? 'new-password' : 'off';
@@ -1847,7 +1737,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
     saveBtn.disabled = false;
     formTabBtn.classList.toggle('active', mode === 'form');
     jsonTabBtn.classList.toggle('active', mode === 'json');
-    formSubTabs.hidden = mode !== 'form';
+    subNavRow.hidden = mode !== 'form';
     formBody.hidden = mode !== 'form';
     editor.hidden = mode !== 'json';
     fmtBtn.hidden = mode !== 'json';
@@ -1899,8 +1789,10 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
   }
 
   discardBtn = h('button', { type: 'button', class: 'btn ghost', hidden: true, onclick: () => { if (!savedSnapshotJson) return; rawCfg = JSON.parse(savedSnapshotJson); editor.value = savedSnapshotJson; errEl.hidden = true; renderForm(); setDirty(false); showToast(t('changesDiscarded'), 'info'); } }, t('discardChanges'));
-  settingsBar = h('div', { class: 'subnav settings-bar' }, h('strong', null, t('configTitle')), segTabs, dirtyBadge, h('div', { class: 'nav-actions' }, pasteBtn, fmtBtn, discardBtn, saveBtn));
-  const box = h('main', { class: 'settings-box' }, doctorBox, permBanner, serverWarnings.el, settingsBar, formSubTabs, errEl, formBody, editor, shortcutsFooter);
+  const searchBar = createSettingsSearchInput(formBody);
+  const subNavRow = h('div', { class: 'settings-subnav-row' }, formSubTabs, searchBar);
+  settingsBar = h('div', { class: 'subnav settings-bar is-sticky' }, h('strong', null, t('configTitle')), segTabs, dirtyBadge, h('div', { class: 'nav-actions' }, pasteBtn, fmtBtn, discardBtn, saveBtn));
+  const box = h('main', { class: 'settings-box' }, doctorBox, permBanner, serverWarnings.el, settingsBar, subNavRow, errEl, formBody, editor, shortcutsFooter);
 
   api('config').then((res) => {
     rawCfg = res.config;

@@ -3,11 +3,13 @@ import { icon } from './icons.js';
 import { PROJECT_PRESETS } from './ux-helpers.js';
 import { h, helpTip } from './views.js';
 
-/** Collapsible settings section with icon, optional tooltip, and badge. */
-export function collapsibleSection(title, icoName, content, { open = false, badge = null, tip = null } = {}) {
+/** Collapsible settings section with icon, optional tooltip, badge, and state key. */
+export function collapsibleSection(title, icoName, content, { open = false, badge = null, tip = null, secKey = null } = {}) {
+  const attrs = { class: 'form-section' };
+  if (secKey) attrs['data-sec-key'] = secKey;
   const details = h(
     'details',
-    { class: 'form-section' },
+    attrs,
     h(
       'summary',
       { class: 'form-section-head' },
@@ -18,6 +20,69 @@ export function collapsibleSection(title, icoName, content, { open = false, badg
   );
   if (open) details.open = true;
   return details;
+}
+
+/** Preserves open/closed state of <details data-sec-key> across re-renders. */
+export function preserveOpenSections(rootEl, fn) {
+  const openMap = new Map();
+  if (rootEl) {
+    for (const d of rootEl.querySelectorAll('details[data-sec-key]')) {
+      openMap.set(d.getAttribute('data-sec-key'), d.open);
+    }
+  }
+  fn();
+  if (rootEl && openMap.size > 0) {
+    for (const d of rootEl.querySelectorAll('details[data-sec-key]')) {
+      const key = d.getAttribute('data-sec-key');
+      if (openMap.has(key)) d.open = openMap.get(key);
+    }
+  }
+}
+
+/** Live search/filter bar for settings panes. */
+export function createSettingsSearchInput(formBodyEl) {
+  const input = h('input', {
+    type: 'search',
+    class: 'settings-search-input',
+    placeholder: t('settingsSearchPlaceholder'),
+    autocomplete: 'off',
+    spellcheck: 'false',
+  });
+  const clearBtn = h('button', { type: 'button', class: 'btn ghost icon-only', hidden: true, 'aria-label': t('cancel') }, icon('x', 'ico-sm'));
+
+  const applyFilter = () => {
+    const q = input.value.trim().toLowerCase();
+    clearBtn.hidden = !q;
+    for (const row of formBodyEl.querySelectorAll('.form-row, .prefs-row .form-check')) {
+      if (!q) {
+        row.hidden = false;
+        continue;
+      }
+      const txt = `${row.textContent || ''} ${[...row.querySelectorAll('input')].map((i) => i.placeholder || '').join(' ')}`.toLowerCase();
+      row.hidden = !txt.includes(q);
+    }
+    for (const sec of formBodyEl.querySelectorAll('details.form-section')) {
+      if (!q) {
+        sec.hidden = false;
+        continue;
+      }
+      const head = (sec.querySelector('summary')?.textContent || '').toLowerCase();
+      const anyVisible = [...sec.querySelectorAll('.form-row, .prefs-row .form-check')].some((el) => !el.hidden);
+      const secText = (sec.textContent || '').toLowerCase();
+      const match = head.includes(q) || anyVisible || secText.includes(q);
+      sec.hidden = !match;
+      if (match) sec.open = true;
+    }
+  };
+
+  input.addEventListener('input', applyFilter);
+  clearBtn.addEventListener('click', () => {
+    input.value = '';
+    applyFilter();
+    input.focus();
+  });
+
+  return h('div', { class: 'settings-search' }, icon('search', 'ico-sm'), input, clearBtn);
 }
 
 /** Snapshot of restart/access-critical server config fields. */

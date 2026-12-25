@@ -82,6 +82,20 @@ export const UX_EN = {
   statusLegendWarn: 'Degraded',
   statusLegendBad: 'Outage',
   statusLegendNone: 'No data',
+  // Settings redesign
+  settingsSearchPlaceholder: 'Filter settings…',
+  projGroupDeploy: 'Deploy Steps, Health & Rollback',
+  projGroupAccess: 'Access, Polling & Environment',
+  projGroupOps: 'Units, Logs, Actions & Maintenance',
+  projGroupMon: 'Monitoring & TLS',
+  projectsEmptyCardHint: 'No projects yet. Click "Add project" to pick a preset.',
+  jobsTabHint: 'Scheduled commands run automatically on cron. Adding a job enables the Jobs tab in the header.',
+  fleetTabHint: 'Connect remote deployed instances over read-only Bearer tokens. Adding a node enables the Fleet tab.',
+  confirmDeleteJobTitle: (name) => `Remove job "${name}"?`,
+  confirmDeleteJobDesc: 'The scheduled job will be removed from deployed.json after you save.',
+  confirmDeleteNodeTitle: (name) => `Remove fleet node "${name}"?`,
+  confirmDeleteNodeDesc: 'This only removes the server from your Fleet overview. The remote server itself is not affected.',
+  showAllProjects: 'All',
 };
 
 export const UX_RU = {
@@ -168,4 +182,18 @@ export const UX_RU = {
   statusLegendWarn: 'Сбои',
   statusLegendBad: 'Недоступен',
   statusLegendNone: 'Нет данных',
+  // Settings redesign
+  settingsSearchPlaceholder: 'Поиск по настройкам…',
+  projGroupDeploy: 'Шаги деплоя, Health и откат',
+  projGroupAccess: 'Доступ, опрос и окружение',
+  projGroupOps: 'Юниты, логи, действия и техработы',
+  projGroupMon: 'Мониторинг и TLS',
+  projectsEmptyCardHint: 'Проектов пока нет. Нажмите «Добавить проект», чтобы выбрать пресет.',
+  jobsTabHint: 'Задачи выполняются по cron-расписанию. После добавления первой задачи в шапке появится вкладка «Задачи».',
+  fleetTabHint: 'Подключите удалённые серверы deployed по read-only Bearer-токену. После добавления ноды появится вкладка «Флот».',
+  confirmDeleteJobTitle: (name) => `Удалить задачу «${name}»?`,
+  confirmDeleteJobDesc: 'Задача будет удалена из deployed.json после сохранения.',
+  confirmDeleteNodeTitle: (name) => `Удалить сервер «${name}» из флота?`,
+  confirmDeleteNodeDesc: 'Удаляется только ссылка из обзора. Сам удалённый сервер не затрагивается.',
+  showAllProjects: 'Все',
 };
