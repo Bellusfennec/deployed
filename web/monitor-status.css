@@ -122,8 +122,8 @@
 /* Compact aligned check rows with fixed-width mini-strip + logbar grouping + first-deploy card */
 @media (min-width: 701px) {
   .chk {
-    grid-template-columns: minmax(140px, 1.2fr) minmax(130px, 1fr) 48px 132px;
-    gap: 4px 12px;
+    grid-template-columns: minmax(110px, 1.2fr) minmax(90px, 1fr) 44px 104px;
+    gap: 4px 8px;
     padding: 5px 0;
     border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
   }
@@ -131,7 +131,7 @@
     border-top: 0;
   }
   .chk .strip {
-    width: 132px;
+    width: 104px;
     justify-self: end;
   }
 }
@@ -158,23 +158,11 @@
   font-size: 12px;
 }
 
-/* Balanced 2-col Monitor banner chains, groups (no orphan hole), and Deploy total card */
+/* Balanced 2-col Monitor banner chains and Deploy total card */
 .banner .chains {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
   gap: 6px 14px;
-}
-
-.groups {
-  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-}
-
-.groups > .grp:last-child:nth-child(odd) {
-  grid-column: 1 / -1;
-}
-
-@media (max-width: 900px) {
-  .groups { grid-template-columns: minmax(0, 1fr) !important; }
 }
 
 #charts .card.main {
