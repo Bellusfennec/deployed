@@ -103,4 +103,55 @@ describe('codebase quality gates', () => {
     }
     assert.deepEqual(missing, [], `Unregistered web JS modules in src/server.mjs FILES:\n${missing.join('\n')}`);
   });
+
+  it('keeps new files <= 400 lines and prevents legacy files from growing (ratchet)', () => {
+    const MAX_LINES = 400;
+    const LEGACY_LINE_LIMITS = {
+      'web/app.js': 3565,
+      'web/style.css': 3021,
+      'web/settings.js': 1962,
+      'src/monitor.mjs': 1391,
+      'web/i18n.js': 1340,
+      'web/views.js': 1329,
+      'src/doctor.mjs': 960,
+      'bin/deployed.mjs': 905,
+      'web/modals.js': 859,
+      'src/maintenance.mjs': 830,
+      'src/config.mjs': 821,
+      'web/monitor.js': 779,
+      'src/server.mjs': 756,
+      'test/maintenance.test.mjs': 725,
+      'src/pipeline.mjs': 521,
+      'src/scheduler.mjs': 466,
+      'src/cron.mjs': 465,
+      'test/doctor.test.mjs': 430,
+    };
+
+    const violations = [];
+    const seen = new Set();
+    for (const dir of ['bin', 'src', 'web', 'test']) {
+      for (const name of readdirSync(join(root, dir))) {
+        if (!/\.(mjs|js|css)$/u.test(name)) continue;
+        const rel = `${dir}/${name}`;
+        seen.add(rel);
+        const count = readFileSync(join(root, dir, name), 'utf8').split(/\r?\n/u).length;
+        const limit = LEGACY_LINE_LIMITS[rel] ?? MAX_LINES;
+        if (count > limit) {
+          violations.push(`${rel}: ${count} lines (limit ${limit})`);
+        }
+      }
+    }
+    for (const [rel] of Object.entries(LEGACY_LINE_LIMITS)) {
+      if (!seen.has(rel)) {
+        violations.push(`${rel}: no longer exists — remove it from LEGACY_LINE_LIMITS`);
+      } else {
+        const [dir, name] = rel.split('/');
+        const count = readFileSync(join(root, dir, name), 'utf8').split(/\r?\n/u).length;
+        if (count <= MAX_LINES) {
+          violations.push(`${rel}: shrunk to ${count} lines (<= ${MAX_LINES}) — remove it from LEGACY_LINE_LIMITS`);
+        }
+      }
+    }
+    assert.deepEqual(violations, [], `File size violations:\n${violations.join('\n')}`);
+  });
 });

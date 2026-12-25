@@ -1,0 +1,10 @@
+{
+  "threshold": 3,
+  "path": ["bin", "src", "web"],
+  "format": ["javascript", "css"],
+  "ignore": ["**/node_modules/**", "**/.git/**", "**/test/**"],
+  "minLines": 8,
+  "minTokens": 70,
+  "reporters": ["console"],
+  "gitignore": true
+}

@@ -23,5 +23,7 @@ jobs:
         run: shellcheck scripts/*.sh
       - name: Static lint (oxlint)
         run: npx --yes oxlint -D no-shadow -W no-unused-vars bin src web
+      - name: Duplication check (jscpd)
+        run: npx --yes jscpd
       - name: Run tests
         run: npm test

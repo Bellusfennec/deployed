@@ -61,6 +61,8 @@ Every path that the daemon or Web UI writes to, and every privileged 1-click UI 
 
 - **Reproduce first, no crutches.** Fix root causes instead of adding workarounds; avoid duplicated logic (reuse shared helpers).
 - **Keep comments minimal and modules focused.** Comment only non-obvious invariants or security decisions; keep new modules cohesive and avoid growing monolithic files.
+- **File size limit (≤ 400 lines).** Every new `.mjs`, `.js`, and `.css` file must be at most **400 lines** (enforced in `test/quality.test.mjs`). Existing larger files are frozen in `LEGACY_LINE_LIMITS` as a ratchet — they may shrink, never grow.
+- **Duplication limit (≤ 3%).** Code duplication across `bin`, `src`, and `web` must stay at or below **3%** (enforced by `.jscpd.json` / `npx --yes jscpd` in CI).
 - **Keep the repo clean.** Never commit stray logs, scratch scripts, or temp files.
 - **Commits & secrets.** Use Conventional Commits in English without `Co-Authored-By`; never commit secrets.
 
@@ -70,6 +72,7 @@ Every path that the daemon or Web UI writes to, and every privileged 1-click UI 
 - **Verify locally before finishing** (matching CI gates):
   ```sh
   npx --yes oxlint -D no-shadow -W no-unused-vars bin src web
+  npx --yes jscpd
   node --test --test-concurrency=1 "test/*.test.mjs"
   ```
 - Inspect `git diff` to confirm changes are minimal, properly scoped, and free of accidental artifacts.
