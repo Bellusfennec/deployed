@@ -119,14 +119,22 @@
   margin-left: 6px;
 }
 
-/* 2-level aligned check rows + logbar grouping + first-deploy readiness card */
-.chk {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: baseline;
-  gap: 4px 10px;
+/* Compact aligned check rows with fixed-width mini-strip + logbar grouping + first-deploy card */
+@media (min-width: 701px) {
+  .chk {
+    grid-template-columns: minmax(140px, 1.2fr) minmax(130px, 1fr) 48px 132px;
+    gap: 4px 12px;
+    padding: 5px 0;
+    border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  }
+  .grp > .chk:first-of-type {
+    border-top: 0;
+  }
+  .chk .strip {
+    width: 132px;
+    justify-self: end;
+  }
 }
-.chk .strip,
 .chk .chk-meta-row {
   grid-column: 1 / -1;
 }
