@@ -354,7 +354,7 @@ export function renderMonitor(
       diag.detail || '',
       d.storageWarn ? h('span', { class: 'warn' }, ` · ${d.storageWarn}`) : null,
     ),
-    h('div', { class: 'chains' }, chainRow(t('trafficChain'), appChain, t('helpTrafficChain'), projectId), chainRow(t('hostNetChain'), d.chains?.net || [], null, projectId)),
+    h('div', { class: 'chains' }, chainRow(t('trafficChain'), appChain, t('helpTrafficChain'), projectId), chainRow(t('hostNetChain'), d.chains?.net || [], t('helpHostNetChain'), projectId)),
   );
 
   // Vitals
@@ -413,16 +413,12 @@ export function renderMonitor(
   const vitals = h('section', { class: `vitals${revealCls}` }, cpuCard, ramCard, diskCard, tlsCard);
 
   // Groups
-  const groups = h(
-    'section',
-    { class: `groups${revealCls}` },
-    (d.groups || []).map((g) => {
-      const items = (d.checks || []).filter((c) => c.group === g.id);
-      if (!items.length) return null;
-      return h(
-        'section',
-        { class: 'grp' },
-        h('div', { class: 'grp-h' }, h('span', { class: 'k-ico' }, icon(groupIcon(g.id), 'ico-sm'), localizeGroupTitle(g)), h('span', null, d.range)),
+  const groupTips = { host: 'helpMonHost', gateway: 'helpMonGateway', lan: 'helpMonLan', external: 'helpMonExternal', dependencies: 'helpMonDeps', deps: 'helpMonDeps', tls: 'helpMonTls' };
+  const groups = h('section', { class: `groups${revealCls}` }, (d.groups || []).map((g) => {
+    const items = (d.checks || []).filter((c) => c.group === g.id);
+    if (!items.length) return null;
+    const tipKey = groupTips[g.id];
+    return h('section', { class: 'grp' }, h('div', { class: 'grp-h' }, h('span', { class: 'k-ico' }, icon(groupIcon(g.id), 'ico-sm'), localizeGroupTitle(g), tipKey ? helpTip(t(tipKey)) : null), h('span', null, d.range)),
         items.map((c) => {
           const cls = c.state === 'ok' ? 'ok' : c.state === 'warn' ? 'warn' : c.state === 'bad' ? 'bad' : 'muted';
           const upCls = c.uptime == null ? '' : c.uptime < 95 ? 'bad' : c.uptime < 99.5 ? 'warn' : 'ok';

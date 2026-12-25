@@ -54,56 +54,65 @@ Requires Node.js **22+** and `git`.
 ### Linux installer
 
 ```sh
-git clone https://github.com/Bellusfennec/deployed.git /tmp/dep
-sudo bash /tmp/dep/scripts/install.sh
-rm -rf /tmp/dep
+curl -fsSL https://raw.githubusercontent.com/Bellusfennec/deployed/main/scripts/install.sh | sudo bash
+```
+
+Preview planned actions without making any changes:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Bellusfennec/deployed/main/scripts/install.sh | sudo bash -s -- --dry-run
 ```
 
 If your app already runs under an existing system user (for example `app-deploy`), pass it so `deployed` shares its permissions:
 
 ```sh
-sudo DEPLOYED_USER=app-deploy bash /tmp/dep/scripts/install.sh
+sudo DEPLOYED_USER=app-deploy bash scripts/install.sh
 ```
 
-This clones into `/opt/deployed`, adds the service user to `systemd-journal`, runs `deployed init`, installs `deployed.service`, and sets `/etc/deployed` ownership (`750`/`600`) so Settings edits from the web UI work out of the box.
+The installer checks Node 22+ and `git` (offering to install them via `apt-get` if missing), clones into `/opt/deployed`, adds the service user to `systemd-journal`, runs `deployed init`, installs `deployed.service`, runs `deployed doctor --fix`, and prints the real panel URL.
 
-### Reinstall / Uninstall
+### Reinstall, Repair & Uninstall
 
-Wipe the existing `deployed` installation and run setup from scratch (project directories and nginx configs are left untouched):
+Re-running `install.sh` on a server where `deployed` is already installed auto-detects paths and the service user from `deployed.service` and opens an interactive menu (**Update / Repair / Reinstall from scratch / Uninstall**).
+
+You can also use the CLI commands directly:
 
 ```sh
-sudo bash /opt/deployed/scripts/install.sh --reinstall
-# with a custom service user and no confirmation prompt:
-sudo DEPLOYED_USER=app-deploy bash /opt/deployed/scripts/install.sh --reinstall --yes
-# or from a fresh clone:
-sudo bash /tmp/dep/scripts/install.sh --reinstall
+# Preview actions without making changes
+sudo deployed reinstall --dry-run
+sudo deployed uninstall --dry-run
+
+# Repair code, systemd unit & permissions (keeps config and data)
+sudo deployed reinstall --mode=repair
+
+# Wipe config/data and run a fresh setup (requires typing "delete", or pass --yes)
+sudo deployed reinstall --mode=fresh
+
+# Uninstall while keeping config and data
+sudo deployed uninstall --keep-config
+
+# Full uninstall (also clean nginx configs and non-root service user)
+sudo deployed uninstall --remove-nginx --remove-user
 ```
 
-Remove `deployed` completely without reinstalling:
+Or run the standalone script if the CLI is broken:
 
 ```sh
-sudo bash /opt/deployed/scripts/uninstall.sh
-# also remove the non-root service user and skip confirmation:
-sudo bash /opt/deployed/scripts/uninstall.sh --remove-user --yes
+sudo bash /opt/deployed/scripts/uninstall.sh --dry-run
+sudo bash /opt/deployed/scripts/uninstall.sh --remove-nginx --remove-user --yes
 ```
+
+Before stopping the service for a fresh reinstall or uninstall, `deployed` checks for active deploys and offers to wait, force stop, or abort. Project directories are never touched.
 
 ### Setup wizard (`deployed init`)
 
-The wizard auto-detects `git` remote, branch, deploy scripts, matching `<id>*.service` systemd units, and domain defaults from your server.
+The wizard lets you choose between a **quick empty panel** (add projects later in the Web UI or with `deployed add`) or setting up your **panel + first project** right away:
 
-| Step | What it asks | Default / notes |
-| --- | --- | --- |
-| `[1/9]` | Project ID | Lowercase letters, digits, `-` (e.g. `my-app`) |
-| `[2/9]` | Preset, workdir, deploy command | `node-releases`, `node-inplace`, `python-systemd`, `docker-compose`, or `custom` (detects `scripts/update.mjs`, `deploy.mjs`, `deploy.sh`) |
-| `[3/9]` | Git repo URL | Auto-detected from `git remote origin` in workdir |
-| `[4/9]` | Branch | Auto-detected from current branch (`main` fallback) |
-| `[5/9]` | Systemd unit(s) | Auto-detected from `<id>*.service`, comma-separated (`-` to skip) |
-| `[6/9]` | Health check URL | Optional local endpoint (e.g. `http://127.0.0.1:3000/health`) |
-| `[7/9]` | Public URL for monitor | Optional HTTPS URL (e.g. `https://example.com/`) |
-| `[8/9]` | Panel access | `1` local/SSH (`:6767`), `2` path on domain (`/deploy/`), or `3` subdomain (`deploy.<domain>`) |
-| `[9/9]` | Panel login password | 6+ characters (Enter leaves unprotected; recommended only on LAN/VPN) |
-
-When running as `root` / `sudo`, the wizard can also write `/etc/sudoers.d/deployed-<id>`, enable the nginx site, install `python3-certbot-nginx` if missing, run `certbot`, and restart `deployed`.
+- Auto-detects `git` remote, branch, deploy scripts, matching `<id>*.service` systemd units, and domain defaults.
+- Shows concise descriptions for each preset (`node-inplace`, `node-releases`, `python-systemd`, `docker-compose`, `custom`).
+- Checks if port `6767` is already in use and lets you pick another.
+- When exposing the panel over nginx (path or subdomain), enforces an **8+ character password** (or auto-generates a strong 16-character password on Enter) and can enable the nginx site + install/run `certbot`.
+- Prints a **summary of changes** before writing anything (also supports `--dry-run` / `--yes`), writes `sudoers` atomically via `visudo -cf`, runs a final `doctor` check, and prints the real panel URL.
 
 ### Manual setup
 
@@ -140,8 +149,10 @@ Open `http://127.0.0.1:6767/`. For nginx, HTTPS, `sudoers`, and GitHub deploy ke
 
 | Command | Purpose |
 | --- | --- |
-| `deployed init [--config path]` | Interactive setup wizard (`node-releases`, `node-inplace`, `python-systemd`, `docker-compose`, `custom`, optional nginx snippet) |
+| `deployed init [--config path] [--dry-run]` | Interactive setup wizard (quick empty panel or first project, preset hints, port check, nginx + certbot, atomic sudoers) |
 | `deployed add [--config path]` | Add another project (isolated deploy user, optional SSH deploy key, nginx + certbot, sudoers) |
+| `deployed reinstall [--mode=repair\|fresh] [--dry-run]` | Repair code/unit/permissions (keeping config & data) or wipe and reinstall from scratch |
+| `deployed uninstall [--keep-config] [--remove-nginx] [--remove-user] [--dry-run]` | Safely uninstall `deployed` with active-deploy check, `"delete"` confirmation, and optional nginx/user cleanup |
 | `deployed doctor [--config path] [--fix]` | Diagnose and repair permissions, `sudoers`, `git` access, and `credential.useHttpPath` |
 | `deployed set-password [--config path]` | Set or change the admin password in the config file and restart the service |
 | `deployed check [--config path]` | Validate configuration and report all errors at once |

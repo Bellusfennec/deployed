@@ -114,7 +114,6 @@ describe('codebase quality gates', () => {
       'web/i18n.js': 1340,
       'web/views.js': 1329,
       'src/doctor.mjs': 960,
-      'bin/deployed.mjs': 905,
       'web/modals.js': 859,
       'src/maintenance.mjs': 830,
       'src/config.mjs': 821,

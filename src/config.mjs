@@ -694,10 +694,10 @@ export function normalizeConfig(raw, baseDir = process.cwd()) {
 
   const dataDir = abs(raw.dataDir ?? 'data');
   const defaultMaintenanceDir = join(dataDir, 'maintenance');
-  if (!Array.isArray(raw.projects) || raw.projects.length === 0) {
-    problems.push('projects: at least one project');
+  if (!Array.isArray(raw.projects)) {
+    problems.push('projects: must be an array');
   }
-  const projects = (raw.projects ?? []).map((p, i) => project(p, i, problems, abs, defaultMaintenanceDir)).filter(Boolean);
+  const projects = (Array.isArray(raw.projects) ? raw.projects : []).map((p, i) => project(p, i, problems, abs, defaultMaintenanceDir)).filter(Boolean);
   const ids = projects.map((p) => p.id);
   for (const id of new Set(ids.filter((pid, i) => ids.indexOf(pid) !== i))) {
     problems.push(`projects: duplicate id "${id}"`);

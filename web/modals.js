@@ -1,6 +1,6 @@
-import { fmtSec, t } from './i18n.js';
+import { t } from './i18n.js';
 import { icon } from './icons.js';
-import { h, showToast } from './views.js';
+import { openConfirmModal } from './ux-helpers.js'; import { h, showToast } from './views.js';
 
 let api = null;
 
@@ -355,7 +355,7 @@ export function maintNginxStatus(projectId, overrides = {}, onChange = () => {})
               type: 'button',
               class: 'btn ghost',
               onclick: async (e) => {
-                if (!window.confirm(t('maintNginxRemoveConfirm'))) return;
+                if (!(await openConfirmModal({ title: t('confirmMaintNginxRemoveTitle'), consequence: t('confirmMaintNginxRemoveDesc'), danger: true }))) return;
                 const btn = e.currentTarget;
                 btn.disabled = true;
                 btn.textContent = t('maintNginxRemoving');

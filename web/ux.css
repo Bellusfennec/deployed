@@ -1,0 +1,273 @@
+/* UX structure, onboarding, confirmation modals, action menus, and responsive helpers */
+
+.hdr-util {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nav-sep {
+  display: inline-block;
+  width: 1px;
+  height: 20px;
+  background: var(--line);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+/* Empty panel onboarding */
+.empty-panel-card {
+  max-width: 560px;
+  margin: 48px auto;
+  padding: 28px 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.empty-panel-ico {
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--acc, #3b82f6) 15%, transparent);
+  color: var(--acc, #3b82f6);
+}
+.empty-panel-card h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+.empty-panel-card p {
+  margin: 0;
+  max-width: 440px;
+  line-height: 1.5;
+}
+.empty-panel-actions {
+  margin-top: 6px;
+}
+.empty-panel-cli {
+  width: 100%;
+  margin-top: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Confirm modal */
+.confirm-dialog {
+  max-width: 460px;
+  width: min(92vw, 460px);
+}
+.confirm-title.is-danger {
+  color: var(--bad);
+}
+.confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.confirm-msg {
+  margin: 0;
+  line-height: 1.45;
+}
+.confirm-consequence {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--line));
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+.confirm-consequence.is-danger {
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--line));
+  background: color-mix(in srgb, var(--bad) 10%, transparent);
+}
+.confirm-consequence svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+/* Action dropdown menu */
+.action-menu {
+  position: relative;
+  display: inline-flex;
+}
+.action-menu-pop {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 190px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.action-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.85rem;
+  text-align: left;
+  cursor: pointer;
+}
+.action-menu-item:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--line) 45%, transparent);
+}
+.action-menu-item.is-danger {
+  color: var(--bad);
+}
+.action-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Collapsible settings sections */
+.form-section {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  margin-top: 10px;
+}
+.form-section-head {
+  list-style: none;
+  cursor: pointer;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 0.88rem;
+  user-select: none;
+}
+.form-section-head::-webkit-details-marker {
+  display: none;
+}
+.form-section-head::after {
+  content: '▸';
+  font-size: 0.8rem;
+  opacity: 0.6;
+  transition: transform 0.15s ease;
+}
+.form-section[open] > .form-section-head::after {
+  transform: rotate(90deg);
+}
+.form-section-body {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Settings warnings */
+.settings-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.settings-warn-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+}
+.settings-warn-banner.is-bad {
+  border-color: color-mix(in srgb, var(--bad) 50%, var(--line));
+  background: color-mix(in srgb, var(--bad) 12%, transparent);
+}
+.settings-warn-banner.is-warn {
+  border-color: color-mix(in srgb, var(--warn) 50%, var(--line));
+  background: color-mix(in srgb, var(--warn) 11%, transparent);
+}
+
+/* Preset picker */
+.preset-dialog {
+  max-width: 600px;
+  width: min(94vw, 600px);
+}
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.preset-card:hover {
+  border-color: var(--acc, #3b82f6);
+}
+.preset-card.active {
+  border-color: var(--acc, #3b82f6);
+  background: color-mix(in srgb, var(--acc, #3b82f6) 12%, transparent);
+}
+
+/* Status page legend & mobile polish */
+.status-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin: 8px 0 4px;
+}
+.status-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.status-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+.status-swatch.u-ok { background: var(--ok); }
+.status-swatch.u-warn { background: var(--warn); }
+.status-swatch.u-bad { background: var(--bad); }
+.status-swatch.u-none { background: color-mix(in srgb, var(--line) 80%, transparent); }
+
+@media (max-width: 640px) {
+  .nav-sep { display: none; }
+  .preset-grid { grid-template-columns: 1fr; }
+  .empty-panel-card { margin: 20px 12px; padding: 20px 16px; }
+}

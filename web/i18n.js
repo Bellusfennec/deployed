@@ -1,5 +1,6 @@
+import { UX_EN, UX_RU } from './i18n-ux.js';
 const DICT = {
-  en: {
+  en: { ...UX_EN,
     title: 'Deploys',
     signIn: 'Sign in',
     signInHint: 'Enter the administrator password.',
@@ -399,8 +400,8 @@ const DICT = {
     deployMarkersTip: 'Show vertical deploy/rollback markers on monitoring charts',
     deployMarkerTip: (kind, sha, subject, author) => `${kind === 'rollback' ? 'Rollback' : 'Deploy'}${sha ? ` ${sha}` : ''}${subject ? ` · ${subject}` : ''}${author ? ` (${author})` : ''}`,
     // Actions (#4)
+    // Actions (#4)
     actions: 'Actions',
-    actionRun: 'Action',
     actionStarted: (label) => `Started action: ${label}`,
     // Live logs (#5)
     liveLogs: 'Live',
@@ -603,7 +604,7 @@ const DICT = {
     statusOpenLink: 'Open /status',
     statusThemeToggle: 'Toggle theme',
   },
-  ru: {
+  ru: { ...UX_RU,
     title: 'Деплои',
     signIn: 'Войти',
     signInHint: 'Введите пароль администратора.',
@@ -1009,7 +1010,6 @@ const DICT = {
     deployMarkerTip: (kind, sha, subject, author) => `${kind === 'rollback' ? 'Откат' : 'Деплой'}${sha ? ` ${sha}` : ''}${subject ? ` · ${subject}` : ''}${author ? ` (${author})` : ''}`,
     // Actions (#4)
     actions: 'Действия',
-    actionRun: 'Действие',
     actionStarted: (label) => `Запущено действие: ${label}`,
     // Live logs (#5)
     liveLogs: 'Live',
@@ -1230,14 +1230,14 @@ try {
 export const getLang = () => lang;
 export function setLang(next) {
   lang = DICT[next] ? next : 'en';
-  document.documentElement.lang = lang;
+  if (typeof document !== 'undefined') document.documentElement.lang = lang;
   try {
     localStorage.setItem('deployed.lang', lang);
   } catch {
     /* the choice just is not remembered */
   }
 }
-document.documentElement.lang = lang;
+if (typeof document !== 'undefined') document.documentElement.lang = lang;
 
 /** t('steps.fetch') or t('done', a, b) for entries that are functions. */
 export function t(key, ...args) {

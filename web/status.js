@@ -214,8 +214,18 @@ function render(data) {
     );
   });
 
+  const legend = h(
+    'div',
+    { class: 'status-legend' },
+    h('span', { class: 'status-legend-item' }, h('i', { class: 'status-swatch u-ok' }), t('statusLegendOk')),
+    h('span', { class: 'status-legend-item' }, h('i', { class: 'status-swatch u-warn' }), t('statusLegendWarn')),
+    h('span', { class: 'status-legend-item' }, h('i', { class: 'status-swatch u-bad' }), t('statusLegendBad')),
+    h('span', { class: 'status-legend-item' }, h('i', { class: 'status-swatch u-none' }), t('statusLegendNone')),
+  );
+
   root.replaceChildren(
     hero,
+    legend,
     h('main', { class: 'status-grid' }, ...(services.length ? services : [h('div', { class: 'status-empty', text: t('statusNoServices') })])),
     h('footer', { class: 'status-footer mono dim' }, h('span', { text: 'powered by deployed' })),
   );

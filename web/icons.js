@@ -304,6 +304,12 @@ const PATHS = {
     ['line', { x1: '15', y1: '9', x2: '9', y2: '15' }],
     ['line', { x1: '9', y1: '9', x2: '15', y2: '15' }],
   ],
+  chevronDown: [['polyline', { points: '6 9 12 15 18 9' }]],
+  info: [
+    ['circle', { cx: '12', cy: '12', r: '10' }],
+    ['line', { x1: '12', y1: '16', x2: '12', y2: '12' }],
+    ['line', { x1: '12', y1: '8', x2: '12.01', y2: '8' }],
+  ],
   chevronRight: [
     ['polyline', { points: '9 18 15 12 9 6' }],
   ],

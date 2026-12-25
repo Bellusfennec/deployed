@@ -5,6 +5,7 @@ import { analyzeRunLog, computeRunProgress } from './log-analysis.js';
 import { createWowStage, renderMonitor } from './monitor.js';
 import { initModals, openDeployRefModal, openDiskModal, openEnvEditorModal, openNginxSnippetModal, openSelfUpdateModal } from './modals.js';
 import { settingsView } from './settings.js';
+import { createActionMenu, describeCron, openConfirmModal, renderEmptyPanelView } from './ux-helpers.js';
 import {
   archiveRunBanner,
   commitDiffCard,
@@ -494,13 +495,7 @@ function loginView() {
 
 function buildHeader({ projectId, activeTab, signedIn }) {
   clearHeaderTimers();
-  const verEl = h('button', {
-    class: 'ver-chip',
-    type: 'button',
-    onclick: () => {
-      if (meta?.allowWebUpdate) openSelfUpdateModal();
-    },
-  });
+  const verEl = h('button', { class: 'ver-chip', type: 'button', title: t('verChipTip'), onclick: () => { if (meta?.allowWebUpdate) openSelfUpdateModal(); } });
 
   const projects = meta?.projects ?? [];
   const projBox = h('span', { class: 'proj-pills' });
@@ -550,18 +545,16 @@ function buildHeader({ projectId, activeTab, signedIn }) {
   const tabs = h(
     'span',
     { class: 'tabs' },
-    (meta?.projects?.length ?? 0) > 1
-      ? h('a', { href: '#/overview', class: activeTab === 'overview' ? 'active' : '' }, icon('layout', 'ico-sm'), t('tabOverview'))
-      : null,
-    h('a', { href: `#/p/${projectId}`, class: activeTab === 'deploy' ? 'active' : '' }, icon('rocket', 'ico-sm'), t('tabDeploy')),
-    meta?.monitorEnabled !== false ? monTab : null,
-    h('a', { href: `#/p/${projectId}/units`, class: activeTab === 'units' ? 'active' : '' }, icon('terminal', 'ico-sm'), t('tabUnits')),
+    projects.length > 1 ? h('a', { href: '#/overview', class: activeTab === 'overview' ? 'active' : '' }, icon('layout', 'ico-sm'), t('tabOverview')) : null,
+    projects.length > 0 ? h('a', { href: `#/p/${projectId}`, class: activeTab === 'deploy' ? 'active' : '' }, icon('rocket', 'ico-sm'), t('tabDeploy')) : null,
+    projects.length > 0 && meta?.monitorEnabled !== false ? monTab : null,
+    projects.length > 0 ? h('a', { href: `#/p/${projectId}/units`, class: activeTab === 'units' ? 'active' : '' }, icon('terminal', 'ico-sm'), t('tabUnits')) : null,
     meta?.jobsCount > 0 ? h('a', { href: '#/jobs', class: activeTab === 'jobs' ? 'active' : '' }, icon('clock', 'ico-sm'), t('tabJobs')) : null,
     meta?.fleetEnabled ? h('a', { href: '#/fleet', class: activeTab === 'fleet' ? 'active' : '' }, icon('server', 'ico-sm'), t('tabFleet')) : null,
     meta?.allowConfigEdit ? h('a', { href: '#/settings', class: activeTab === 'settings' ? 'active' : '' }, icon('sliders', 'ico-sm'), t('tabSettings')) : null,
   );
 
-  const svcChipEl = h('a', { class: 'svc-chip', href: `#/p/${projectId}/units` });
+  const svcChipEl = h('a', { class: 'svc-chip', href: `#/p/${projectId}/units`, title: t('svcChipTip'), hidden: projects.length === 0 });
   const connBeacon = h('i', { class: 'conn-beacon' });
   const connEq = h('span', { class: 'conn-eq', hidden: true }, h('i'), h('i'), h('i'));
   const connIco = h('span', { class: 'conn-ico', hidden: true }, icon('wifiOff', 'ico-sm'));
@@ -1609,37 +1602,6 @@ function deployView(projectId, routeRunId, hdr) {
             icon('play', 'ico-sm'),
             isManual ? t('applyUpdate') : t('deployNow'),
           );
-      const customDeployBtn =
-        !busy && (p.plannedSteps?.length ?? 0) > 1
-          ? h(
-              'button',
-              {
-                class: 'btn',
-                type: 'button',
-                title: t('customDeploy'),
-                onclick: openCustomDeployDrawer,
-              },
-              icon('sliders', 'ico-sm'),
-              t('customDeploy'),
-            )
-          : null;
-      const refDeployBtn = !busy
-        ? h(
-            'button',
-            {
-              class: 'btn',
-              type: 'button',
-              title: t('deployRefTitle'),
-              onclick: () =>
-                openDeployRefModal(projectId, (ref) => {
-                  routeRunId = null;
-                  act(`projects/${projectId}/deploy`, { ref }, `${t('deployStarted')} (${ref})`);
-                }),
-            },
-            icon('tag', 'ico-sm'),
-            t('deployRef'),
-          )
-        : null;
       const setDeployMode = async (wantAuto) => {
         if (wantAuto === !isManual) return;
         try {
@@ -1726,19 +1688,6 @@ function deployView(projectId, routeRunId, hdr) {
               },
             })
         : null;
-      const maintNginxBtn = maint.enabled
-        ? h(
-            'button',
-            {
-              class: 'btn ghost icon-only',
-              type: 'button',
-              title: t('maintNginxBtn'),
-              'aria-label': t('maintNginxBtn'),
-              onclick: () => openNginxSnippetModal(projectId),
-            },
-            icon('code', 'ico-sm'),
-          )
-        : null;
       const actionButtons = (p.actions ?? []).map((a) => {
         if (a.confirm) {
           return confirmButton({
@@ -1783,19 +1732,11 @@ function deployView(projectId, routeRunId, hdr) {
           )
         : null;
       const cancelBtn = busy
-        ? h('button', { class: 'btn danger', type: 'button', onclick: () => act(`projects/${projectId}/cancel`, undefined, t('deployCancelled')) }, icon('square', 'ico-sm'), t('cancel'))
+        ? h('button', { class: 'btn danger', type: 'button', onclick: async () => { if (await openConfirmModal({ title: t('confirmCancelDeployTitle'), consequence: t('confirmCancelDeployDesc'), danger: true })) act(`projects/${projectId}/cancel`, undefined, t('deployCancelled')); } }, icon('square', 'ico-sm'), t('cancel'))
         : null;
-      const cmdRollback =
-        !busy && p.strategy === 'command' && p.canRollback
-          ? confirmButton({
-              label: t('rollBack'),
-              question: t('confirmRollback'),
-              yes: t('confirmYes'),
-              no: t('confirmNo'),
-              key: 'rb-cmd',
-              onConfirm: () => act(`projects/${projectId}/rollback`, {}, t('rollbackStarted')),
-            })
-          : null;
+      const cmdRollback = !busy && p.strategy === 'command' && p.canRollback
+        ? h('button', { class: 'btn', type: 'button', onclick: async () => { if (await openConfirmModal({ title: t('confirmRollbackTitle', p.previousSha?.slice(0, 7) || t('rollBack')), consequence: t('confirmRollbackDesc'), danger: true })) act(`projects/${projectId}/rollback`, {}, t('rollbackStarted')); } }, icon('history', 'ico-sm'), t('rollBack'))
+        : null;
       const openHistoryDrawer = () =>
         toggleDrawer(
           'history',
@@ -1838,7 +1779,7 @@ function deployView(projectId, routeRunId, hdr) {
                           ? releasesTable(latest.releases, {
                               repo: latest.repo,
                               busy: latest.busy !== 'idle',
-                              onRollback: (r) => act(`projects/${projectId}/rollback`, { release: r.releaseId }, t('rollbackStarted')),
+                              onRollback: async (r) => { if (await openConfirmModal({ title: t('confirmRollbackTitle', r.sha?.slice(0, 7) || r.releaseId), consequence: t('confirmRollbackDesc'), danger: true })) act(`projects/${projectId}/rollback`, { release: r.releaseId }, t('rollbackStarted')); },
                             })
                           : h('p', { class: 'muted small' }, t('noReleases')),
                       );
@@ -1899,8 +1840,14 @@ function deployView(projectId, routeRunId, hdr) {
             icon(notifyOn ? 'bell' : 'bellOff', 'ico-sm'),
           )
         : null;
+      const moreMenu = createActionMenu(t('moreActions'), [
+        !busy ? { label: t('deployRef'), ico: 'tag', title: t('deployRefTitle'), onClick: () => openDeployRefModal(projectId, (ref) => { routeRunId = null; act(`projects/${projectId}/deploy`, { ref }, `${t('deployStarted')} (${ref})`); }) } : null,
+        !busy && (p.plannedSteps?.length ?? 0) > 1 ? { label: t('customDeploy'), ico: 'sliders', onClick: openCustomDeployDrawer } : null,
+        maint.enabled ? { label: t('maintNginxBtn'), ico: 'code', onClick: () => openNginxSnippetModal(projectId) } : null,
+      ]);
+      const sep = () => h('span', { class: 'nav-sep', 'aria-hidden': 'true' });
       navActions.replaceChildren(
-        ...[deployBtn, refDeployBtn, customDeployBtn, modeSwitch, maintBtn, maintNginxBtn, envBtn, cancelBtn, cmdRollback, histBtn, relBtn, daemonBtn, notifyBtn].filter(Boolean),
+        ...[deployBtn, cancelBtn, modeSwitch, sep(), histBtn, relBtn, envBtn, maintBtn, cmdRollback, sep(), daemonBtn, moreMenu, notifyBtn].filter(Boolean),
       );
       if (actionButtons.length > 0) {
         actionsBarSlot.hidden = false;
@@ -2544,6 +2491,7 @@ function unitsView(projectId, hdr, initialTarget = null) {
         const dot = unitDots.get(selected.id);
         if (dot) dot.className = `dot ${cls}`;
         statusEl.replaceChildren(h('i', { class: `dot ${cls}` }), st.error ? st.error : `${st.active}/${st.sub}${st.uptime != null ? ` · ${fmtSec(st.uptime)}` : ''}`);
+        renderControls(st);
         logView.setText(j.text || '');
       } else {
         statusEl.textContent = selected.label;
@@ -2562,35 +2510,25 @@ function unitsView(projectId, hdr, initialTarget = null) {
     }
   }
 
-  function renderControls() {
+  function renderControls(unitState = null) {
     controlsEl.replaceChildren();
     if (!selected || selected.kind !== 'unit' || !selected.allowControl) return;
+    const isActive = unitState?.active === 'active';
+    const isStopped = unitState?.active === 'inactive' || unitState?.active === 'dead';
     for (const action of ['start', 'stop', 'restart']) {
-      controlsEl.append(
-        confirmButton({
-          label: t(`unit${action[0].toUpperCase()}${action.slice(1)}`),
-          question: t('confirmAction'),
-          yes: action,
-          no: '×',
-          danger: action === 'stop',
-          key: `unit-${action}`,
-          onConfirm: async () => {
-            msgEl.hidden = true;
-            try {
-              await api(`units/${encodeURIComponent(selected.id)}/control?project=${encodeURIComponent(projectId)}`, {
-                method: 'POST',
-                body: { action },
-              });
-              showToast(`${selected.label}: ${action}`, 'ok');
-              await refreshContent();
-            } catch (err) {
-              showToast(err.message, 'bad');
-              msgEl.textContent = err.message;
-              msgEl.hidden = false;
-            }
-          },
-        }),
-      );
+      const disabled = (action === 'start' && isActive) || (action === 'stop' && isStopped);
+      controlsEl.append(h('button', {
+        type: 'button', class: `btn${action === 'stop' ? ' danger' : ''}`, disabled,
+        onclick: async () => {
+          if (action !== 'start') {
+            const ok = await openConfirmModal({ title: t(action === 'stop' ? 'confirmUnitStopTitle' : 'confirmUnitRestartTitle', selected.unit), consequence: t(action === 'stop' ? 'confirmUnitStopDesc' : 'confirmUnitRestartDesc'), danger: action === 'stop' });
+            if (!ok) return;
+          }
+          msgEl.hidden = true;
+          try { await api(`units/${encodeURIComponent(selected.id)}/control?project=${encodeURIComponent(projectId)}`, { method: 'POST', body: { action } }); showToast(`${selected.label}: ${action}`, 'ok'); await refreshContent(); }
+          catch (err) { showToast(err.message, 'bad'); msgEl.textContent = err.message; msgEl.hidden = false; }
+        },
+      }, t(`unit${action[0].toUpperCase()}${action.slice(1)}`)));
     }
   }
 
@@ -2605,7 +2543,7 @@ function unitsView(projectId, hdr, initialTarget = null) {
         ...logs.map((l) => ({ ...l, kind: 'log', label: `${l.label}.log` })),
       ];
       if (items.length === 0) {
-        logView.setText(t('noUnitsConfigured'));
+        root.replaceChildren(msgEl, h('div', { class: 'empty-panel-card' }, h('h2', null, t('unitsEmptyTitle')), h('p', { class: 'muted' }, t('unitsEmptyHint')), meta?.allowConfigEdit ? h('a', { class: 'btn primary', href: '#/settings' }, icon('sliders', 'ico-sm'), t('unitsOpenSettings')) : null));
         return;
       }
       const matchIdx = initialTarget
@@ -2826,50 +2764,12 @@ function jobsView(hdr) {
       ...jobs.map((j) => {
         const dotCls = j.running ? 'warn pulse' : j.lastRun?.status === 'success' ? 'ok' : j.lastRun?.status === 'failed' ? 'bad' : 'muted';
         const btn = j.running
-          ? h(
-              'button',
-              {
-                type: 'button',
-                class: 'btn danger',
-                onclick: async (e) => {
-                  e.stopPropagation();
-                  await api(`jobs/${encodeURIComponent(j.id)}/cancel`, { method: 'POST' });
-                  load();
-                },
-              },
-              icon('square', 'ico-sm'),
-              t('jobCancel'),
-            )
-          : h(
-              'button',
-              {
-                type: 'button',
-                class: 'btn primary',
-                onclick: async (e) => {
-                  e.stopPropagation();
-                  try {
-                    const res = await api(`jobs/${encodeURIComponent(j.id)}/run`, { method: 'POST' });
-                    showToast(t('jobStarted', j.name), 'ok');
-                    selectedRunId = res.runId;
-                    await load();
-                    await openJob(j.id);
-                  } catch (err) {
-                    showToast(err.message, 'bad');
-                  }
-                },
-              },
-              icon('play', 'ico-sm'),
-              t('jobRunNow'),
-            );
+          ? h('button', { type: 'button', class: 'btn danger', onclick: async (e) => { e.stopPropagation(); if (!(await openConfirmModal({ title: t('confirmCancelJobTitle'), consequence: t('confirmCancelJobDesc'), danger: true }))) return; await api(`jobs/${encodeURIComponent(j.id)}/cancel`, { method: 'POST' }); load(); } }, icon('square', 'ico-sm'), t('jobCancel'))
+          : h('button', { type: 'button', class: 'btn primary', onclick: async (e) => { e.stopPropagation(); if (!(await openConfirmModal({ title: t('confirmJobRunTitle', j.name), consequence: t('confirmJobRunDesc') }))) return; try { const res = await api(`jobs/${encodeURIComponent(j.id)}/run`, { method: 'POST' }); showToast(t('jobStarted', j.name), 'ok'); selectedRunId = res.runId; await load(); await openJob(j.id); } catch (err) { showToast(err.message, 'bad'); } } }, icon('play', 'ico-sm'), t('jobRunNow'));
+        const cronHuman = describeCron(j.schedule, getLang());
         return h(
-          'div',
-          { class: `job-card${selectedJobId === j.id ? ' selected' : ''}`, onclick: () => openJob(j.id) },
-          h(
-            'div',
-            { class: 'job-card-head' },
-            h('span', { class: 'k-ico' }, h('i', { class: `dot ${dotCls}` }), h('strong', null, j.name)),
-            h('span', { class: 'badge-mini mono' }, j.schedule),
-          ),
+          'div', { class: `job-card${selectedJobId === j.id ? ' selected' : ''}`, onclick: () => openJob(j.id) },
+          h('div', { class: 'job-card-head' }, h('span', { class: 'k-ico' }, h('i', { class: `dot ${dotCls}` }), h('strong', null, j.name)), h('span', { class: 'badge-mini mono', title: cronHuman || j.schedule }, cronHuman ? `${j.schedule} · ${cronHuman}` : j.schedule)),
           h('div', { class: 'job-cmd mono muted small' }, j.run),
           h(
             'div',
@@ -3516,7 +3416,10 @@ async function route() {
   currentTab = tab;
 
   const hdr = buildHeader({ projectId, activeTab: tab, signedIn: session.signedIn });
-  if (tab === 'monitor') view = monitorView(projectId, hdr);
+  const hasProjects = (meta.projects?.length ?? 0) > 0;
+  if (!hasProjects && !['settings', 'jobs', 'fleet'].includes(tab)) {
+    view = { el: renderEmptyPanelView({ allowConfigEdit: Boolean(meta.allowConfigEdit), onAddProject: () => { location.hash = '#/settings'; } }) };
+  } else if (tab === 'monitor') view = monitorView(projectId, hdr);
   else if (tab === 'overview') view = overviewView(hdr);
   else if (tab === 'units') view = unitsView(projectId, hdr, unitsTarget);
   else if (tab === 'jobs') view = jobsView(hdr);

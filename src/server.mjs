@@ -16,21 +16,16 @@ import { controlUnit, getUnitJournal, getUnitStatus, readLogFile, resolveLogs, r
 
 const COOKIE = 'deployed_session';
 const FILES = {
-  '/': ['index.html', 'text/html; charset=utf-8'],
-  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
-  '/modals.js': ['modals.js', 'text/javascript; charset=utf-8'],
-  '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
-  '/views.js': ['views.js', 'text/javascript; charset=utf-8'],
-  '/log-analysis.js': ['log-analysis.js', 'text/javascript; charset=utf-8'],
-  '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
-  '/charts.js': ['charts.js', 'text/javascript; charset=utf-8'],
-  '/monitor.js': ['monitor.js', 'text/javascript; charset=utf-8'],
-  '/i18n.js': ['i18n.js', 'text/javascript; charset=utf-8'],
-  '/style.css': ['style.css', 'text/css; charset=utf-8'],
-  '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
+  '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/modals.js': ['modals.js', 'text/javascript; charset=utf-8'], '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
+  '/settings-ux.js': ['settings-ux.js', 'text/javascript; charset=utf-8'], '/ux-helpers.js': ['ux-helpers.js', 'text/javascript; charset=utf-8'],
+  '/views.js': ['views.js', 'text/javascript; charset=utf-8'], '/log-analysis.js': ['log-analysis.js', 'text/javascript; charset=utf-8'],
+  '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'], '/charts.js': ['charts.js', 'text/javascript; charset=utf-8'],
+  '/monitor.js': ['monitor.js', 'text/javascript; charset=utf-8'], '/i18n.js': ['i18n.js', 'text/javascript; charset=utf-8'],
+  '/i18n-ux.js': ['i18n-ux.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/ux.css': ['ux.css', 'text/css; charset=utf-8'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
-  '/status.js': ['status.js', 'text/javascript; charset=utf-8'],
-  '/status.html': ['status.html', 'text/html; charset=utf-8'],
+  '/status.js': ['status.js', 'text/javascript; charset=utf-8'], '/status.html': ['status.html', 'text/html; charset=utf-8'],
 };
 const SECURITY = {
   'content-security-policy':

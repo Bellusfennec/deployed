@@ -7,38 +7,55 @@ that you have allowed for that user).
 ## Fast install
 
 ```sh
-git clone https://github.com/Bellusfennec/deployed.git /tmp/dep
-sudo bash /tmp/dep/scripts/install.sh
-rm -rf /tmp/dep
+curl -fsSL https://raw.githubusercontent.com/Bellusfennec/deployed/main/scripts/install.sh | sudo bash
 ```
 
-If your project already uses a dedicated system user (for example `app-deploy`), pass `DEPLOYED_USER`:
+Pass flags after `-s --` (for example, preview without modifying anything):
 
 ```sh
-sudo DEPLOYED_USER=app-deploy bash /tmp/dep/scripts/install.sh
+curl -fsSL https://raw.githubusercontent.com/Bellusfennec/deployed/main/scripts/install.sh | sudo bash -s -- --dry-run
 ```
 
-This checks Node 22+ and git, clones into `/opt/deployed`, adds the service user to `systemd-journal` (for `journalctl` in the Units tab), runs `deployed init` to create `/etc/deployed/deployed.json`, and installs and starts `deployed.service`.
-
-## Reinstall from scratch / Uninstall
-
-To wipe the existing `deployed` installation (systemd unit, `/usr/local/bin/deployed`, `/etc/sudoers.d/deployed*`, `/opt/deployed`, `/etc/deployed`, `/var/lib/deployed`) and run a clean setup from scratch (project directories and nginx configs are left untouched):
+If your project already uses a dedicated system user (for example `app-deploy`), pass `DEPLOYED_USER` or `--user`:
 
 ```sh
-sudo bash /tmp/dep/scripts/install.sh --reinstall
-# or, if already installed:
-sudo bash /opt/deployed/scripts/install.sh --reinstall
+sudo DEPLOYED_USER=app-deploy bash scripts/install.sh
 ```
 
-You can also pass `DEPLOYED_USER=...` and `-y` / `--yes` to skip the confirmation prompt.
+The installer checks Node 22+ and git (offering to install them via `apt-get` if missing), lets you choose a **quick empty panel** setup (add projects later via Web UI or `deployed add`) or set up your first project right away, checks port availability, enforces an 8+ character password (or auto-generates one) when exposing the panel over nginx, prints a pre-apply summary, runs `deployed doctor --fix`, and prints the real panel URL.
 
-To uninstall `deployed` completely without reinstalling:
+## Reinstall, Repair, and Uninstall
+
+If `deployed` is already installed, re-running `install.sh` automatically detects existing paths and the service user from `/etc/systemd/system/deployed.service` and opens an interactive menu (Update / Repair / Reinstall from scratch / Uninstall).
+
+You can also use CLI commands directly:
 
 ```sh
-sudo bash /opt/deployed/scripts/uninstall.sh
-# also remove the non-root service user and skip the prompt:
-sudo bash /opt/deployed/scripts/uninstall.sh --remove-user --yes
+# Preview actions without making changes
+sudo deployed reinstall --dry-run
+sudo deployed uninstall --dry-run
+
+# Repair code, systemd unit & permissions (keeps config and data)
+sudo deployed reinstall --mode=repair
+
+# Wipe everything and run a fresh setup (requires typing "delete", or pass --yes)
+sudo deployed reinstall --mode=fresh
+
+# Uninstall while keeping config and data
+sudo deployed uninstall --keep-config
+
+# Full uninstall (also clean nginx configs and non-root service user)
+sudo deployed uninstall --remove-nginx --remove-user
 ```
+
+Or run the standalone script if the CLI is broken:
+
+```sh
+sudo bash /opt/deployed/scripts/uninstall.sh --dry-run
+sudo bash /opt/deployed/scripts/uninstall.sh --remove-nginx --remove-user --yes
+```
+
+Before stopping the service for a fresh reinstall or uninstall, `deployed` checks for active running deploys and offers to wait, force stop, or abort. Project directories are never touched.
 
 ## Manual install
 
