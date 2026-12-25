@@ -45,7 +45,7 @@ sudo bash /opt/deployed/scripts/uninstall.sh --remove-user --yes
 ```sh
 # as root
 install -d -o deploy -g deploy /opt/deployed /var/lib/deployed
-install -d /etc/deployed
+install -d -o deploy -g deploy -m 750 /etc/deployed
 usermod -aG systemd-journal deploy   # lets deployed read journalctl in the Units tab
 # a public repository: a plain https clone is enough
 sudo -u deploy git clone https://github.com/Bellusfennec/deployed.git /opt/deployed
@@ -72,7 +72,7 @@ over HTTPS. Not tried: a real GitHub deploy key and a real certificate.
 ```sh
 sudo -u deploy node /opt/deployed/bin/deployed.mjs hash-password     # asks for the password (6+ characters)
 cp /opt/deployed/examples/custom-script.json /etc/deployed/deployed.json       # or node-app.json; edit it
-chown root:deploy /etc/deployed/deployed.json && chmod 640 /etc/deployed/deployed.json
+chown deploy:deploy /etc/deployed/deployed.json && chmod 600 /etc/deployed/deployed.json
 sudo -u deploy node /opt/deployed/bin/deployed.mjs check --config /etc/deployed/deployed.json
 ```
 

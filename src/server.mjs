@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { FailureLimiter, parseCookies, Sessions, verifyPassword } from './auth.mjs';
 import { ID, readRawConfig, saveRawConfig } from './config.mjs';
 import { nextRun, validateCron } from './cron.mjs';
-import { diagnoseAll } from './doctor.mjs';
+import { checkConfigWritable, diagnoseAll } from './doctor.mjs';
 import { readEnvDocument, saveEnvFile, serializeEnvEntries } from './env-editor.mjs';
 import { applyMaintenanceToNginx, discoverNginxConfigs, maintenancePaths, removeMaintenanceFromNginx, renderNginxSnippet, resolveHtmlContent } from './maintenance.mjs';
 import { getDiskBreakdown } from './monitor.mjs';
@@ -48,9 +48,10 @@ const MAX_CONFIG_BODY = 256 * 1024;
 const MAX_PARALLEL_LOGINS = 3;
 
 class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, extra = null) {
     super(message);
     this.status = status;
+    this.extra = extra;
   }
 }
 
@@ -93,6 +94,7 @@ export function createApp({
   onConfigReload = null,
   onSelfUpdate = null,
   onDoctorFix = null,
+  binPath = null,
   log = () => {},
 }) {
   const files = new Map(
@@ -393,7 +395,7 @@ export function createApp({
       return json(res, 200, { lines: daemonLog ? daemonLog.list() : [] });
     }
     if (path === '/api/doctor' && method === 'GET') {
-      return json(res, 200, await diagnoseAll(state.config));
+      return json(res, 200, await diagnoseAll(state.config, { configPath, binPath }));
     }
     if (path === '/api/doctor/fix' && method === 'POST') {
       if (!onDoctorFix) throw new HttpError(403, 'doctor fix disabled');
@@ -403,10 +405,13 @@ export function createApp({
           ok: true,
           restarting: Boolean(out?.needsRestart),
           output: out?.output || '',
-          report: await diagnoseAll(state.config),
+          report: await diagnoseAll(state.config, { configPath, binPath }),
         });
       } catch (err) {
-        throw new HttpError(400, err.message);
+        const extra = {};
+        if (err?.code) extra.code = err.code;
+        if (err?.fixCommand) extra.fixCommand = err.fixCommand;
+        throw new HttpError(400, err.message, Object.keys(extra).length ? extra : null);
       }
     }
 
@@ -603,7 +608,13 @@ export function createApp({
         throw new HttpError(403, 'config editor disabled');
       }
       if (method === 'GET') {
-        return json(res, 200, { config: await readRawConfig(configPath), path: configPath });
+        const perm = await checkConfigWritable(configPath);
+        return json(res, 200, {
+          config: await readRawConfig(configPath),
+          path: configPath,
+          writable: perm.ok,
+          fixCommand: perm.fix,
+        });
       }
       if (method === 'PUT') {
         const rawBody = await readBody(req, MAX_CONFIG_BODY);
@@ -615,6 +626,12 @@ export function createApp({
           if (onConfigReload) await onConfigReload(nextConfig);
           return json(res, 200, { ok: true });
         } catch (err) {
+          if (err?.code === 'EACCES' || err?.code === 'EPERM') {
+            throw new HttpError(403, err.message, {
+              code: err.code,
+              fixCommand: `sudo deployed doctor --fix --config ${resolve(configPath)}`,
+            });
+          }
           throw new HttpError(400, err.message);
         }
       }
@@ -695,7 +712,18 @@ export function createApp({
       const idx = (raw.projects ?? []).findIndex((p) => p.id === id);
       if (idx === -1) throw new HttpError(404, `no project "${id}"`);
       raw.projects[idx].autoDeploy = enabled;
-      const nextConfig = await saveRawConfig(configPath, raw, dirname(resolve(configPath)));
+      let nextConfig;
+      try {
+        nextConfig = await saveRawConfig(configPath, raw, dirname(resolve(configPath)));
+      } catch (err) {
+        if (err?.code === 'EACCES' || err?.code === 'EPERM') {
+          throw new HttpError(403, err.message, {
+            code: err.code,
+            fixCommand: `sudo deployed doctor --fix --config ${resolve(configPath)}`,
+          });
+        }
+        throw err;
+      }
       state.config = nextConfig;
       state.passwordHash = nextConfig.auth?.passwordHash ?? null;
       if (onConfigReload) await onConfigReload(nextConfig);
@@ -903,7 +931,10 @@ export function createApp({
       const status =
         error instanceof HttpError ? error.status : error instanceof NotFound ? 404 : error instanceof Conflict ? 409 : 500;
       if (status === 500) log(`${req.method} ${req.url}: ${error.stack ?? error}`);
-      json(res, status, { error: status === 500 ? 'internal error' : error.message });
+      json(res, status, {
+        error: status === 500 ? 'internal error' : error.message,
+        ...(error instanceof HttpError && error.extra ? error.extra : {}),
+      });
     });
   });
 }

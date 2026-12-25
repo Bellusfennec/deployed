@@ -55,7 +55,11 @@ async function apiOnce(path, { method = 'GET', body, timeoutMs = 12000, signal }
     if (response.status === 401 && path !== 'login') throw new AuthError();
     if (!response.ok) {
       const errData = await response.json().catch(() => ({}));
-      throw Object.assign(new ApiError(errData.error ?? response.statusText), { status: response.status });
+      throw Object.assign(new ApiError(errData.error ?? response.statusText), {
+        status: response.status,
+        code: errData.code ?? null,
+        fixCommand: errData.fixCommand ?? null,
+      });
     }
     try {
       return await response.json();
@@ -2682,10 +2686,54 @@ function unitsView(projectId, hdr, initialTarget = null) {
   };
 }
 
+function renderCommandCopyBar(cmd, hintText = t('doctorRunFixHint')) {
+  return h(
+    'div',
+    { class: 'doctor-fix-bar' },
+    h('span', { class: 'muted small' }, hintText),
+    h('code', { class: 'doctor-cmd' }, cmd),
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn doctor-fix',
+        onclick: () => {
+          navigator.clipboard?.writeText(cmd).then(() => showToast(t('copied'), 'ok')).catch(() => {});
+        },
+      },
+      icon('copy', 'ico-sm'),
+      t('doctorFixCopy'),
+    ),
+  );
+}
+
 function renderDoctorReport(rep, { projectId = null } = {}) {
   const userPill = h('span', { class: 'muted small' }, `${t('doctorRunningAs')}: ${rep.user}${rep.uid !== null ? ` (uid=${rep.uid})` : ''}`);
-  const projects = projectId ? (rep.projects ?? []).filter((p) => p.id === projectId) : rep.projects ?? [];
   const rows = [h('div', { class: 'doctor-meta' }, userPill)];
+  if (!projectId && rep.system?.checks?.length) {
+    rows.push(
+      h(
+        'div',
+        { class: 'doctor-proj' },
+        h('strong', null, t('doctorSystem')),
+        h('span', { class: `pill ${rep.system.ok ? 'success' : 'failed'}` }, rep.system.ok ? t('doctorAllOk') : t('doctorIssues')),
+      ),
+    );
+    for (const c of rep.system.checks) {
+      const dotCls = c.ok ? 'ok' : c.level === 'warn' ? 'warn' : 'bad';
+      rows.push(
+        h(
+          'div',
+          { class: 'doctor-row' },
+          h('i', { class: `dot ${dotCls}` }),
+          h('span', { class: 'doctor-label' }, c.label),
+          h('span', { class: 'doctor-detail' }, c.detail),
+          !c.ok && c.fix ? renderCommandCopyBar(c.fix) : null,
+        ),
+      );
+    }
+  }
+  const projects = projectId ? (rep.projects ?? []).filter((p) => p.id === projectId) : rep.projects ?? [];
   for (const proj of projects) {
     if (!projectId) {
       rows.push(
@@ -2699,27 +2747,6 @@ function renderDoctorReport(rep, { projectId = null } = {}) {
     }
     for (const c of proj.checks ?? []) {
       const dotCls = c.ok ? 'ok' : c.level === 'warn' ? 'warn' : 'bad';
-      const fixBar =
-        !c.ok && c.fix
-          ? h(
-              'div',
-              { class: 'doctor-fix-bar' },
-              h('span', { class: 'muted small' }, t('doctorRunFixHint')),
-              h('code', { class: 'doctor-cmd' }, c.fix),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  class: 'btn doctor-fix',
-                  onclick: () => {
-                    navigator.clipboard?.writeText(c.fix).then(() => showToast(t('copied'), 'ok')).catch(() => {});
-                  },
-                },
-                icon('copy', 'ico-sm'),
-                t('doctorFixCopy'),
-              ),
-            )
-          : null;
       rows.push(
         h(
           'div',
@@ -2727,7 +2754,7 @@ function renderDoctorReport(rep, { projectId = null } = {}) {
           h('i', { class: `dot ${dotCls}` }),
           h('span', { class: 'doctor-label' }, c.label),
           h('span', { class: 'doctor-detail' }, c.detail),
-          fixBar,
+          !c.ok && c.fix ? renderCommandCopyBar(c.fix) : null,
         ),
       );
     }
@@ -2880,6 +2907,103 @@ function settingsView(hdr) {
     if (fleetCardEl) fleetCardEl.hidden = formTab !== 'fleet';
   }
 
+  let configWritable = true;
+  let webFixReady = true;
+  let configFixCmd = 'sudo deployed doctor --fix';
+  let sudoersFallbackMsg = null;
+  let pendingRetrySave = false;
+
+  const permBanner = h('div', { class: 'perm-banner', hidden: true });
+
+  function renderPermBanner() {
+    if (configWritable && !sudoersFallbackMsg) {
+      permBanner.hidden = true;
+      permBanner.replaceChildren();
+      return;
+    }
+    permBanner.hidden = false;
+    if (!configWritable) {
+      const canClickFix = Boolean(meta?.allowDoctorFix && webFixReady && !sudoersFallbackMsg);
+      const actionEl = canClickFix
+        ? (() => {
+            const btn = h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn primary',
+                onclick: async () => {
+                  btn.disabled = true;
+                  btn.textContent = t('doctorFixing');
+                  try {
+                    const res = await api('doctor/fix', { method: 'POST', timeoutMs: 35000 });
+                    showToast(res?.restarting ? `${t('doctorFixed')} · ${t('updating')}` : t('doctorFixed'), 'ok');
+                    if (res?.report) {
+                      doctorBadge.className = `pill ${res.report.ok ? 'success' : 'failed'}`;
+                      doctorBadge.textContent = res.report.ok ? t('doctorAllOk') : t('doctorIssues');
+                      doctorBox.open = !res.report.ok;
+                      doctorBody.replaceChildren(renderDoctorReport(res.report));
+                      configWritable = res.report.configWritable !== false;
+                      webFixReady = res.report.webFixReady !== false;
+                      configFixCmd = res.report.fixCommand || configFixCmd;
+                    } else {
+                      configWritable = true;
+                    }
+                    sudoersFallbackMsg = null;
+                    renderPermBanner();
+                    if (pendingRetrySave && configWritable) {
+                      pendingRetrySave = false;
+                      await saveAll();
+                    }
+                  } catch (err) {
+                    if (err?.code === 'SUDOERS_REQUIRED' || err?.fixCommand) {
+                      webFixReady = false;
+                      sudoersFallbackMsg = t('doctorSudoersHint');
+                      configFixCmd = err.fixCommand || configFixCmd;
+                      renderPermBanner();
+                    } else {
+                      showToast(err.message, 'bad');
+                      btn.disabled = false;
+                      btn.textContent = pendingRetrySave ? t('configFixAndSave') : t('doctorFixPerms');
+                    }
+                  }
+                },
+              },
+              pendingRetrySave ? t('configFixAndSave') : t('doctorFixPerms'),
+            );
+            return h('div', { class: 'perm-banner-actions' }, btn);
+          })()
+        : h(
+            'div',
+            { class: 'perm-banner-note' },
+            h('div', { class: 'small' }, sudoersFallbackMsg || t('doctorSudoersHint')),
+            renderCommandCopyBar(configFixCmd),
+          );
+      permBanner.replaceChildren(
+        h('div', { class: 'perm-banner-head' }, icon('alertTriangle', 'ico-sm'), h('strong', null, t('configReadOnlyTitle'))),
+        h('div', { class: 'small muted' }, t('configReadOnlyDesc')),
+        actionEl,
+      );
+      return;
+    }
+    const closeBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn ghost',
+        onclick: () => {
+          sudoersFallbackMsg = null;
+          renderPermBanner();
+        },
+      },
+      '×',
+    );
+    permBanner.replaceChildren(
+      h('div', { class: 'perm-banner-head' }, icon('alertTriangle', 'ico-sm'), h('strong', null, t('doctorIssues')), closeBtn),
+      h('div', { class: 'small' }, sudoersFallbackMsg),
+      renderCommandCopyBar(configFixCmd),
+    );
+  }
+
   const doctorBody = h('div', { class: 'doctor-body' });
   const doctorBadge = h('span', { class: 'pill muted' }, t('doctorChecking'));
   const doctorBtn = h(
@@ -2911,7 +3035,18 @@ function settingsView(hdr) {
               doctorBadge.textContent = res.report.ok ? t('doctorAllOk') : t('doctorIssues');
               doctorBox.open = !res.report.ok;
               doctorBody.replaceChildren(renderDoctorReport(res.report));
+              configWritable = res.report.configWritable !== false;
+              webFixReady = res.report.webFixReady !== false;
+              configFixCmd = res.report.fixCommand || configFixCmd;
+              sudoersFallbackMsg = null;
+              renderPermBanner();
             } catch (err) {
+              if (err?.code === 'SUDOERS_REQUIRED' || err?.fixCommand) {
+                webFixReady = false;
+                sudoersFallbackMsg = t('doctorSudoersHint');
+                configFixCmd = err.fixCommand || configFixCmd;
+                renderPermBanner();
+              }
               showToast(err.message, 'bad');
             } finally {
               doctorFixBtn.disabled = false;
@@ -2940,6 +3075,11 @@ function settingsView(hdr) {
       doctorBadge.textContent = rep.ok ? t('doctorAllOk') : t('doctorIssues');
       doctorBox.open = !rep.ok;
       doctorBody.replaceChildren(renderDoctorReport(rep));
+      configWritable = rep.configWritable !== false;
+      webFixReady = rep.webFixReady !== false;
+      configFixCmd = rep.fixCommand || configFixCmd;
+      if (webFixReady) sudoersFallbackMsg = null;
+      renderPermBanner();
     } catch (err) {
       doctorBadge.className = 'pill failed';
       doctorBadge.textContent = t('doctorIssues');
@@ -4517,6 +4657,15 @@ function settingsView(hdr) {
       hdr.refreshMon?.();
       runDoctor();
     } catch (err) {
+      if (err?.code === 'EACCES' || err?.code === 'EPERM') {
+        configWritable = false;
+        pendingRetrySave = true;
+        configFixCmd = err.fixCommand || configFixCmd;
+        errEl.hidden = true;
+        renderPermBanner();
+        showToast(t('configReadOnlyTitle'), 'bad');
+        return;
+      }
       showToast(err.message, 'bad');
       errEl.textContent = err.message;
       errEl.hidden = false;
@@ -4528,6 +4677,7 @@ function settingsView(hdr) {
     'main',
     { class: 'settings-box' },
     doctorBox,
+    permBanner,
     settingsBar,
     formSubTabs,
     errEl,
@@ -4539,6 +4689,9 @@ function settingsView(hdr) {
   api('config')
     .then((res) => {
       rawCfg = res.config;
+      configWritable = res.writable !== false;
+      configFixCmd = res.fixCommand || configFixCmd;
+      renderPermBanner();
       editor.value = JSON.stringify(rawCfg, null, 2);
       renderForm();
       setDirty(false);

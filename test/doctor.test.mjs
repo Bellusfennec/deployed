@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { normalizeConfig } from '../src/config.mjs';
-import { checkPackageManager, diagnoseAll, diagnosePathAccess, diagnoseProject, escapeSudoersCmd, extractSudoCommands, probePath, renderSudoers } from '../src/doctor.mjs';
+import { checkConfigWritable, checkPackageManager, diagnoseAll, diagnosePathAccess, diagnoseProject, diagnoseSystem, escapeSudoersCmd, extractSudoCommands, probePath, renderSudoers, repairConfigPermissions } from '../src/doctor.mjs';
 import { git } from '../src/git.mjs';
 import { createApp } from '../src/server.mjs';
 
@@ -251,6 +251,174 @@ describe('doctor diagnostics', () => {
       assert.equal(body.restarting, true);
       assert.equal(body.output, 'fixed perms');
       assert.equal(body.report.projects[0].id, 'demo');
+    } finally {
+      app.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('repairConfigPermissions grants service user ownership when allowConfigEdit is enabled', async () => {
+    const calls = [];
+    const chownFn = async (p, uid, gid) => calls.push(['chown', p, uid, gid]);
+    const chmodFn = async (p, mode) => calls.push(['chmod', p, mode]);
+    const probeFn = async () => 'ok';
+    await repairConfigPermissions(
+      '/etc/deployed/deployed.json',
+      { ui: { allowConfigEdit: true } },
+      { uid: 1001, gid: 1001 },
+      { chownFn, chmodFn, probeFn },
+    );
+    assert.deepEqual(calls, [
+      ['chown', '/etc/deployed', 1001, 1001],
+      ['chmod', '/etc/deployed', 0o750],
+      ['chown', '/etc/deployed/deployed.json', 1001, 1001],
+      ['chmod', '/etc/deployed/deployed.json', 0o600],
+      ['chown', '/etc/deployed/deployed.json.bak', 1001, 1001],
+      ['chmod', '/etc/deployed/deployed.json.bak', 0o600],
+    ]);
+  });
+
+  it('repairConfigPermissions keeps root ownership when allowConfigEdit is false', async () => {
+    const calls = [];
+    const chownFn = async (p, uid, gid) => calls.push(['chown', p, uid, gid]);
+    const chmodFn = async (p, mode) => calls.push(['chmod', p, mode]);
+    const probeFn = async () => 'ok';
+    await repairConfigPermissions(
+      '/etc/deployed/deployed.json',
+      { ui: { allowConfigEdit: false } },
+      { uid: 1001, gid: 1001 },
+      { chownFn, chmodFn, probeFn },
+    );
+    assert.deepEqual(calls, [
+      ['chown', '/etc/deployed', 0, 1001],
+      ['chmod', '/etc/deployed', 0o750],
+      ['chown', '/etc/deployed/deployed.json', 0, 1001],
+      ['chmod', '/etc/deployed/deployed.json', 0o640],
+    ]);
+  });
+
+  it('repairConfigPermissions refuses to chown or chmod unsafe parent directories like /etc', async () => {
+    const calls = [];
+    const chownFn = async (p, uid, gid) => calls.push(['chown', p, uid, gid]);
+    const chmodFn = async (p, mode) => calls.push(['chmod', p, mode]);
+    const probeFn = async () => 'ok';
+    await repairConfigPermissions(
+      '/etc/deployed.json',
+      { ui: { allowConfigEdit: true } },
+      { uid: 1001, gid: 1001 },
+      { chownFn, chmodFn, probeFn },
+    );
+    assert.deepEqual(calls, [
+      ['chown', '/etc/deployed.json', 1001, 1001],
+      ['chmod', '/etc/deployed.json', 0o600],
+      ['chown', '/etc/deployed.json.bak', 1001, 1001],
+      ['chmod', '/etc/deployed.json.bak', 0o600],
+    ]);
+  });
+
+  it('checkConfigWritable checks config directory and file writability', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deployed-doc-cfgw-'));
+    try {
+      const cfgFile = join(dir, 'deployed.json');
+      await writeFile(cfgFile, '{}\n', 'utf8');
+      const res = await checkConfigWritable(cfgFile);
+      assert.equal(res.ok, true);
+      assert.equal(res.path, cfgFile);
+      assert.match(res.fix, /sudo deployed doctor --fix --config /u);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('diagnoseSystem checks config_write, data_dir, and web_doctor_fix', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deployed-doc-sys-'));
+    try {
+      const cfgFile = join(dir, 'deployed.json');
+      await writeFile(cfgFile, '{}\n', 'utf8');
+      const cfg = normalizeConfig({
+        auth: false,
+        dataDir: join(dir, 'data'),
+        ui: { allowConfigEdit: true },
+        projects: [{ id: 'demo', repo: join(dir, 'missing'), strategy: 'command', workdir: join(dir, 'work'), steps: [{ run: 'echo ok' }] }],
+      });
+      const sys = await diagnoseSystem(cfg, { configPath: cfgFile, binPath: join(dir, 'deployed.mjs') });
+      assert.equal(sys.ok, true);
+      assert.ok(sys.checks.find((c) => c.id === 'config_write')?.ok);
+      assert.ok(sys.checks.find((c) => c.id === 'data_dir')?.ok);
+      assert.ok(sys.checks.find((c) => c.id === 'web_doctor_fix'));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('diagnoseProject checks envFile when editable and skips when allowEnvEdit is false', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deployed-doc-env-'));
+    try {
+      const envPath = join(dir, '.env');
+      await writeFile(envPath, 'FOO=bar\n', 'utf8');
+      const enabled = await diagnoseProject({
+        id: 'demo',
+        repo: join(dir, 'missing-repo'),
+        branch: 'main',
+        strategy: 'command',
+        workdir: dir,
+        envFile: envPath,
+        allowEnvEdit: true,
+        steps: [{ run: 'echo ok' }],
+      });
+      const envCheck = enabled.checks.find((c) => c.id === 'env_file');
+      assert.ok(envCheck);
+      assert.equal(envCheck.ok, true);
+      assert.match(envCheck.detail, /writable/u);
+
+      const disabled = await diagnoseProject({
+        id: 'demo',
+        repo: join(dir, 'missing-repo'),
+        branch: 'main',
+        strategy: 'command',
+        workdir: dir,
+        envFile: envPath,
+        allowEnvEdit: false,
+        steps: [{ run: 'echo ok' }],
+      });
+      assert.equal(disabled.checks.find((c) => c.id === 'env_file'), undefined);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('GET /api/config returns writable and fixCommand, and GET /api/doctor includes system report', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'deployed-doc-meta-'));
+    const cfgFile = join(dir, 'deployed.json');
+    const raw = {
+      auth: false,
+      dataDir: join(dir, 'data'),
+      ui: { allowConfigEdit: true },
+      projects: [{ id: 'demo', repo: join(dir, 'missing-repo'), strategy: 'command', workdir: join(dir, 'work'), steps: [{ run: 'echo ok' }] }],
+    };
+    await writeFile(cfgFile, JSON.stringify(raw, null, 2), 'utf8');
+    const cfg = normalizeConfig(raw);
+    const app = createApp({
+      config: cfg,
+      configPath: cfgFile,
+      binPath: join(dir, 'deployed.mjs'),
+      scheduler: { list: async () => [], project: () => {} },
+      store: { readLog: () => ({ text: '', next: 0 }), loadRun: async () => null },
+      bus: new EventEmitter(),
+      webDir: join(process.cwd(), 'web'),
+    });
+    await new Promise((res) => app.listen(0, '127.0.0.1', res));
+    try {
+      const { port } = app.address();
+      const cfgResp = await (await fetch(`http://127.0.0.1:${port}/api/config`)).json();
+      assert.equal(cfgResp.writable, true);
+      assert.match(cfgResp.fixCommand, /sudo deployed doctor --fix --config /u);
+
+      const docResp = await (await fetch(`http://127.0.0.1:${port}/api/doctor`)).json();
+      assert.ok(docResp.system);
+      assert.equal(docResp.configWritable, true);
+      assert.equal(docResp.webFixReady, true);
+      assert.match(docResp.fixCommand, /sudo deployed doctor --fix --config /u);
     } finally {
       app.close();
       await rm(dir, { recursive: true, force: true });

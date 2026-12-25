@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
-import { access, chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, chown, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -205,8 +205,123 @@ export async function checkPackageManager(workdir, { runner = execFileAsync } = 
   };
 }
 
+/** Checks whether the config directory and config file (if present) are readable/writable by the current user. */
+export async function checkConfigWritable(configPath) {
+  const absConfig = resolve(configPath);
+  const cfgDir = dirname(absConfig);
+  const fix = `sudo deployed doctor --fix --config ${absConfig}`;
+  const dirDiag = await diagnosePathAccess(cfgDir, { needWrite: true });
+  if (!dirDiag.ok) {
+    return { ok: false, path: absConfig, dir: cfgDir, message: dirDiag.message, fix };
+  }
+  const fileState = await probePath(absConfig, fsConstants.F_OK);
+  if (fileState === 'denied') {
+    return {
+      ok: false,
+      path: absConfig,
+      dir: cfgDir,
+      message: `permission denied accessing ${absConfig} as user "${dirDiag.user}"`,
+      fix,
+    };
+  }
+  if (fileState === 'ok') {
+    const rw = await probePath(absConfig, fsConstants.R_OK | fsConstants.W_OK);
+    if (rw === 'denied') {
+      return {
+        ok: false,
+        path: absConfig,
+        dir: cfgDir,
+        message: `user "${dirDiag.user}" lacks read/write access to ${absConfig}`,
+        fix,
+      };
+    }
+  }
+  return {
+    ok: true,
+    path: absConfig,
+    dir: cfgDir,
+    message: `${absConfig} (writable)`,
+    fix,
+  };
+}
+
+/** Runs system-level permission checks: config writability, dataDir, and web doctor --fix-perms sudoers rule. */
+export async function diagnoseSystem(
+  config,
+  { configPath = null, binPath = null, nodePath = process.execPath, runner = execFileAsync } = {},
+) {
+  const checks = [];
+  const id = currentIdentity();
+  const absConfig = configPath ? resolve(configPath) : null;
+  const fixCmd = absConfig ? `sudo deployed doctor --fix --config ${absConfig}` : 'sudo deployed doctor --fix';
+
+  if (absConfig && config?.ui?.allowConfigEdit !== false) {
+    const cfgCheck = await checkConfigWritable(absConfig);
+    checks.push({
+      id: 'config_write',
+      label: 'config',
+      ok: cfgCheck.ok,
+      level: cfgCheck.ok ? 'ok' : 'bad',
+      detail: cfgCheck.message,
+      ...(cfgCheck.ok ? {} : { fix: fixCmd }),
+    });
+  }
+
+  if (config?.dataDir) {
+    const dataDiag = await diagnosePathAccess(config.dataDir, { needWrite: true });
+    checks.push({
+      id: 'data_dir',
+      label: 'dataDir',
+      ok: dataDiag.ok,
+      level: dataDiag.ok ? 'ok' : 'bad',
+      detail: dataDiag.ok ? `${config.dataDir} (${dataDiag.exists ? 'writable' : 'will be created'})` : dataDiag.message,
+      ...(dataDiag.ok ? {} : { fix: fixCmd }),
+    });
+  }
+
+  if (absConfig && binPath) {
+    if (process.platform === 'win32' || id.isRoot) {
+      checks.push({
+        id: 'web_doctor_fix',
+        label: 'web fix',
+        ok: true,
+        level: 'ok',
+        detail: id.isRoot ? 'running as root' : 'skipped on Windows',
+      });
+    } else {
+      try {
+        await runner('sudo', ['-n', '-l', nodePath, binPath, 'doctor', '--fix-perms', '--config', absConfig], {
+          timeout: 5000,
+          windowsHide: true,
+        });
+        checks.push({
+          id: 'web_doctor_fix',
+          label: 'web fix',
+          ok: true,
+          level: 'ok',
+          detail: '1-click web permission fix enabled (sudoers NOPASSWD)',
+        });
+      } catch {
+        checks.push({
+          id: 'web_doctor_fix',
+          label: 'web fix',
+          ok: false,
+          level: 'warn',
+          detail: '1-click web permission fix is not enabled in sudoers yet',
+          fix: fixCmd,
+        });
+      }
+    }
+  }
+
+  return {
+    ok: checks.every((c) => c.ok),
+    checks,
+  };
+}
+
 /** Runs filesystem, git remote, and sudo readiness checks for a single project. */
-export async function diagnoseProject(project) {
+export async function diagnoseProject(project, { configAllowEdit = true } = {}) {
   const checks = [];
 
   if (project.strategy === 'command') {
@@ -387,6 +502,37 @@ export async function diagnoseProject(project) {
     }
   }
 
+  if (project.envFile && project.allowEnvEdit !== false && configAllowEdit !== false) {
+    const baseDir = project.workdir || project.release?.dir || '.';
+    const absEnv = isAbsolute(project.envFile) ? project.envFile : resolve(baseDir, project.envFile);
+    const dirDiag = await diagnosePathAccess(dirname(absEnv), { needWrite: true });
+    let envOk = dirDiag.ok;
+    let envDetail = dirDiag.ok ? `${absEnv} (writable)` : dirDiag.message;
+    if (envOk) {
+      const envState = await probePath(absEnv, fsConstants.F_OK);
+      if (envState === 'denied') {
+        envOk = false;
+        envDetail = `permission denied accessing ${absEnv} as user "${dirDiag.user}"`;
+      } else if (envState === 'ok') {
+        const rw = await probePath(absEnv, fsConstants.R_OK | fsConstants.W_OK);
+        if (rw === 'denied') {
+          envOk = false;
+          envDetail = `user "${dirDiag.user}" lacks read/write access to ${absEnv}`;
+        }
+      } else if (envState === 'missing') {
+        envDetail = `${absEnv} (will be created on save)`;
+      }
+    }
+    checks.push({
+      id: 'env_file',
+      label: 'envFile',
+      ok: envOk,
+      level: envOk ? 'ok' : 'bad',
+      detail: envDetail,
+      ...(envOk ? {} : { fix: `sudo chown ${currentIdentity().user} "${absEnv}"` }),
+    });
+  }
+
   return {
     id: project.id,
     name: project.name,
@@ -395,14 +541,26 @@ export async function diagnoseProject(project) {
   };
 }
 
-/** Runs diagnostics across every configured project. */
-export async function diagnoseAll(config) {
+/** Runs diagnostics across system paths and every configured project. */
+export async function diagnoseAll(config, options = {}) {
   const identity = currentIdentity();
-  const projects = await Promise.all((config.projects ?? []).map((p) => diagnoseProject(p)));
+  const [system, projects] = await Promise.all([
+    diagnoseSystem(config, options),
+    Promise.all((config.projects ?? []).map((p) => diagnoseProject(p, { configAllowEdit: config.ui?.allowConfigEdit !== false }))),
+  ]);
+  const configCheck = system.checks.find((c) => c.id === 'config_write');
+  const webFixCheck = system.checks.find((c) => c.id === 'web_doctor_fix');
+  const fixCommand = options.configPath
+    ? `sudo deployed doctor --fix --config ${resolve(options.configPath)}`
+    : 'sudo deployed doctor --fix';
   return {
     ...identity,
-    ok: projects.every((p) => p.ok),
+    ok: system.ok && projects.every((p) => p.ok),
+    system,
     projects,
+    configWritable: configCheck ? configCheck.ok : true,
+    webFixReady: webFixCheck ? webFixCheck.ok : true,
+    fixCommand,
   };
 }
 
@@ -536,6 +694,39 @@ export function renderSudoers(user, commands, { includeListpw = true } = {}) {
   return `${lines.join('\n')}\n`;
 }
 
+const UNSAFE_CHOWN_DIRS = new Set(['/', '/etc', '/opt', '/var', '/var/lib', '/usr', '/root', '/home', '/tmp']);
+
+/** Repairs ownership and mode on configPath, its directory (if safe), and .bak file. */
+export async function repairConfigPermissions(
+  configPath,
+  config,
+  details,
+  { chownFn = chown, chmodFn = chmod, probeFn = probePath, log = () => {} } = {},
+) {
+  if (!configPath || typeof configPath !== 'string' || !configPath.startsWith('/')) return;
+  const editable = config?.ui?.allowConfigEdit !== false;
+  const ownerUid = editable ? details.uid : 0;
+  const fileMode = editable ? 0o600 : 0o640;
+  const cfgDir = dirname(configPath);
+  if (!UNSAFE_CHOWN_DIRS.has(cfgDir) && (await probeFn(cfgDir, fsConstants.F_OK)) === 'ok') {
+    await chownFn(cfgDir, ownerUid, details.gid).catch(() => {});
+    await chmodFn(cfgDir, 0o750).catch(() => {});
+    log(`Updated ${cfgDir} ownership (${ownerUid}:${details.gid}) and mode 0750`);
+  }
+  if ((await probeFn(configPath, fsConstants.F_OK)) === 'ok') {
+    await chownFn(configPath, ownerUid, details.gid).catch(() => {});
+    await chmodFn(configPath, fileMode).catch(() => {});
+    log(`Updated ${configPath} ownership (${ownerUid}:${details.gid}) and mode 0${fileMode.toString(8)}`);
+  }
+  if (editable) {
+    const bakPath = `${configPath}.bak`;
+    if ((await probeFn(bakPath, fsConstants.F_OK)) === 'ok') {
+      await chownFn(bakPath, details.uid, details.gid).catch(() => {});
+      await chmodFn(bakPath, 0o600).catch(() => {});
+    }
+  }
+}
+
 /**
  * Repairs common Linux permission issues for `deployed`:
  * - traverses ancestors of command workdirs (+x for others if blocked)
@@ -650,27 +841,14 @@ export async function fixAll(
       const existed = (await probePath(dir, fsConstants.F_OK)) === 'ok';
       if (!existed) {
         await mkdir(dir, { recursive: true });
-        const { chown } = await import('node:fs/promises');
         await chown(dir, details.uid, details.gid);
         log(`Created ${dir} owned by ${details.user}`);
       }
     }
   }
 
-  const { chown } = await import('node:fs/promises');
-
   // Ensure config dir/file and dataDir are accessible by the service user.
-  if (configPath && typeof configPath === 'string' && configPath.startsWith('/')) {
-    const cfgDir = dirname(configPath);
-    if ((await probePath(cfgDir, fsConstants.F_OK)) === 'ok') {
-      await chown(cfgDir, 0, details.gid).catch(() => {});
-      await chmod(cfgDir, 0o750).catch(() => {});
-    }
-    if ((await probePath(configPath, fsConstants.F_OK)) === 'ok') {
-      await chown(configPath, 0, details.gid).catch(() => {});
-      await chmod(configPath, 0o640).catch(() => {});
-    }
-  }
+  await repairConfigPermissions(configPath, config, details, { log });
   if (config.dataDir) {
     const dataAbs = resolve(config.dataDir);
     await mkdir(dataAbs, { recursive: true }).catch(() => {});
@@ -760,7 +938,11 @@ export async function runWebDoctorFix(configPath, { binPath, nodePath = process.
   } catch (err) {
     const msg = String(err.stderr || err.message || 'fix failed').trim();
     if (/password is required|not allowed|a password/iu.test(msg)) {
-      throw new Error(`Run once on server to enable web fix: sudo deployed doctor --fix --config ${configPath}`);
+      const fixCommand = `sudo deployed doctor --fix --config ${resolve(configPath)}`;
+      const wrapped = new Error(`Run once on server to enable web fix: ${fixCommand}`);
+      wrapped.code = 'SUDOERS_REQUIRED';
+      wrapped.fixCommand = fixCommand;
+      throw wrapped;
     }
     throw new Error(msg.slice(0, 240));
   }

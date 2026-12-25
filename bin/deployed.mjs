@@ -660,8 +660,16 @@ async function runDoctor(configPath) {
     if (fixFull) console.log(`Done. Verify with: sudo -u ${user || 'deploy'} deployed doctor --config ${absPath}`);
     return;
   }
-  const report = await diagnoseAll(config);
+  const report = await diagnoseAll(config, { configPath: absPath, binPath: join(root, 'bin', 'deployed.mjs') });
   console.log(`Running as user: ${report.user}${report.uid !== null ? ` (uid=${report.uid})` : ''}`);
+  if (report.system?.checks?.length) {
+    console.log('\n[system] System');
+    for (const c of report.system.checks) {
+      const tag = c.ok ? '[OK]' : c.level === 'warn' ? '[WARN]' : '[FAIL]';
+      console.log(`  ${tag} ${c.label}: ${c.detail}`);
+      if (!c.ok && c.fix) console.log(`         fix: ${c.fix}`);
+    }
+  }
   for (const proj of report.projects) {
     console.log(`\n[${proj.id}] ${proj.name}`);
     for (const c of proj.checks) {
@@ -757,6 +765,7 @@ async function serve(config, configPath) {
     daemonLog,
     bus,
     webDir: join(root, 'web'),
+    binPath: join(root, 'bin', 'deployed.mjs'),
     onConfigReload,
     onSelfUpdate,
     onDoctorFix: async () => {

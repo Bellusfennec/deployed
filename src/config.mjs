@@ -1,4 +1,4 @@
-import { chmod, chown, copyFile, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { chmod, chown, copyFile, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { validateCron } from './cron.mjs';
 
@@ -785,10 +785,23 @@ export async function saveRawConfig(path, rawObj, baseDir = dirname(resolve(path
   const tmp = `${absPath}.${process.pid}.tmp`;
   const bak = `${absPath}.bak`;
   await copyFile(absPath, bak).then(() => chmod(bak, 0o600)).catch(() => {});
-  await writeFile(tmp, `${JSON.stringify(rawObj, null, 2)}\n`, { encoding: 'utf8', mode });
-  await chmod(tmp, mode).catch(() => {});
-  if (uid !== null && gid !== null) await chown(tmp, uid, gid).catch(() => {});
-  await rename(tmp, absPath);
+  try {
+    await writeFile(tmp, `${JSON.stringify(rawObj, null, 2)}\n`, { encoding: 'utf8', mode });
+    await chmod(tmp, mode).catch(() => {});
+    if (uid !== null && gid !== null) await chown(tmp, uid, gid).catch(() => {});
+    await rename(tmp, absPath);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    if (err?.code === 'EACCES' || err?.code === 'EPERM') {
+      const wrapped = new Error(
+        `${err.message} — fix permissions on server with: sudo deployed doctor --fix --config ${absPath}`,
+        { cause: err },
+      );
+      wrapped.code = err.code;
+      throw wrapped;
+    }
+    throw err;
+  }
   return normalized;
 }
 

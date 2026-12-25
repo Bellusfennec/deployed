@@ -1050,6 +1050,30 @@ tr.selected { background: rgba(88, 166, 255, .1); }
   user-select: all;
 }
 .doctor-fix { font-size: 11px; padding: 2px 8px; }
+.perm-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+}
+.perm-banner-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--warn);
+}
+.perm-banner-head .btn.ghost {
+  margin-left: auto;
+  padding: 0 6px;
+  font-size: 15px;
+  line-height: 1.2;
+}
+.perm-banner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 2px; }
+.perm-banner-note { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+.perm-banner-note .doctor-fix-bar { padding-left: 0; }
 .err-actions { display: inline-flex; flex-wrap: wrap; gap: 8px; margin-left: 10px; vertical-align: middle; }
 
 .step-row-ext {
