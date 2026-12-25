@@ -345,7 +345,7 @@ export function commitDiffCard(timing, { repo = null } = {}) {
       h(
         'span',
         { class: 'diff-stats' },
-        h('span', { class: 'muted' }, `${timing.files || 0} files`),
+        h('span', { class: 'muted' }, t('filesCount', timing.files || 0)),
         h('span', { class: 'ok' }, `+${timing.ins || 0}`),
         h('span', { class: 'bad' }, `-${timing.del || 0}`),
       ),
@@ -1285,7 +1285,7 @@ export function pendingChangesBanner(pending, { busy = false, manual = false, co
           ? h(
               'span',
               { class: 'diff-stats' },
-              h('span', { class: 'muted' }, `${pending.files} files`),
+              h('span', { class: 'muted' }, t('filesCount', pending.files)),
               h('span', { class: 'ok' }, `+${pending.ins || 0}`),
               h('span', { class: 'bad' }, `-${pending.del || 0}`),
             )

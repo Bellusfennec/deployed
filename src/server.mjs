@@ -12,6 +12,7 @@ import { Conflict, NotFound } from './scheduler.mjs';
 import { FINISHED } from './run.mjs';
 import { handleDoctorAndConfigRoutes, handleJobAndFleetRoutes, handleMaintenanceRoutes } from './server-routes.mjs';
 import { handleUxRoutes } from './server-ux.mjs';
+import { handlePublicStatusRoutes } from './status-analytics.mjs';
 import { BADGE_COLORS, renderBadgeSvg } from './status-page.mjs';
 import { controlUnit, getUnitJournal, getUnitStatus, readLogFile, resolveLogs, resolveUnits, streamLogFile, streamUnitJournal } from './units.mjs';
 
@@ -26,6 +27,7 @@ const FILES = {
   '/i18n-ux.js': ['i18n-ux.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/ux.css': ['ux.css', 'text/css; charset=utf-8'], '/polish.css': ['polish.css', 'text/css; charset=utf-8'],
   '/ux-polish.js': ['ux-polish.js', 'text/javascript; charset=utf-8'], '/settings-diff.js': ['settings-diff.js', 'text/javascript; charset=utf-8'],
+  '/monitor-ux.js': ['monitor-ux.js', 'text/javascript; charset=utf-8'], '/monitor-status.css': ['monitor-status.css', 'text/css; charset=utf-8'],
   '/favicon.svg': ['favicon.svg', 'image/svg+xml'],
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
   '/status.js': ['status.js', 'text/javascript; charset=utf-8'], '/status.html': ['status.html', 'text/html; charset=utf-8'],
@@ -299,10 +301,7 @@ export function createApp({
     if (path === '/api/health' && method === 'GET') return json(res, 200, { ok: true });
 
     // Public Status Page & SVG Badges (#8) — only exposed when explicitly enabled
-    if (method === 'GET' && path === '/api/public/status') {
-      if (!monitor || !state.config.monitor?.publicStatus?.enabled) throw new HttpError(404, 'public status disabled');
-      return json(res, 200, monitor.getPublicStatus());
-    }
+    if (await handlePublicStatusRoutes(req, res, path, method, url, { monitor, state, json, send, HttpError })) return;
     const badgeMatch = /^\/api\/badge(?:\/([a-z0-9-]+))?\.svg$/u.exec(path);
     if (method === 'GET' && badgeMatch) {
       if (!monitor || !state.config.monitor?.publicStatus?.enabled) throw new HttpError(404, 'badges disabled');

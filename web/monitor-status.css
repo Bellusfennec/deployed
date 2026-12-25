@@ -1,0 +1,292 @@
+/* Monitor & Public Status Page enhancements — flat monospace terminal aesthetic with crisp motion */
+
+@keyframes term-fade-up {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes scan-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+/* Staggered terminal reveal */
+.mon-reveal .vcard,
+.mon-reveal .grp,
+.status-card {
+  animation: term-fade-up 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.status-card:nth-child(2) { animation-delay: 0.04s; }
+.status-card:nth-child(3) { animation-delay: 0.08s; }
+.status-card:nth-child(4) { animation-delay: 0.12s; }
+
+/* Monitor SLA strip */
+.sla-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sla-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--mute);
+}
+
+.sla-item b {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.sla-item.ok b { color: var(--ok); }
+.sla-item.warn b { color: var(--warn); }
+.sla-item.bad b { color: var(--bad); }
+
+/* Live scan countdown bar */
+.scan-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+}
+
+.scan-bar-track {
+  width: 56px;
+  height: 2px;
+  background: var(--line);
+  overflow: hidden;
+  border-radius: 1px;
+}
+
+.scan-bar-fill {
+  height: 100%;
+  background: var(--acc);
+  transition: width 0.9s linear;
+}
+
+/* Check row extras: p95, degradation badge, last error chip */
+.chk-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+}
+
+.chk-deg-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+  border-radius: 2px;
+  color: var(--warn);
+  font-size: 10.5px;
+}
+
+.chk-last-err {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--bad) 40%, var(--line));
+  border-radius: 2px;
+  background: transparent;
+  color: var(--bad);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.chk-last-err:hover {
+  background: color-mix(in srgb, var(--bad) 10%, transparent);
+}
+
+.disk-forecast {
+  color: var(--warn);
+  font-size: 11px;
+  margin-left: 6px;
+}
+
+/* Status page: Maintenance banner & range switcher */
+.status-hero.status-maintenance {
+  border-color: color-mix(in srgb, var(--acc) 55%, var(--line));
+}
+
+.status-hero.status-maintenance .status-banner {
+  color: var(--acc);
+}
+
+.status-maint-banner {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--acc) 45%, var(--line));
+  border-left: 2px solid var(--acc);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--acc) 8%, transparent);
+  font-size: 12px;
+}
+
+.status-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.status-range-tabs {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.status-range-tabs button {
+  background: transparent;
+  color: var(--mute);
+  border: 0;
+  border-right: 1px solid var(--line);
+  padding: 3px 10px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.status-range-tabs button:last-child { border-right: 0; }
+.status-range-tabs button:hover { color: var(--fg); background: var(--surface); }
+.status-range-tabs button.active { color: var(--fg); background: color-mix(in srgb, var(--acc) 16%, var(--surface)); }
+
+.status-pill.pill-maintenance {
+  color: var(--acc);
+  border-color: color-mix(in srgb, var(--acc) 45%, var(--line));
+}
+
+.status-strip rect {
+  transition: opacity 0.12s ease;
+}
+
+.status-strip g:hover rect {
+  stroke: var(--fg);
+  stroke-width: 0.45;
+  opacity: 1;
+}
+
+/* Status latency sparkline */
+.status-spark {
+  width: 100%;
+  height: 22px;
+  display: block;
+  margin-top: 4px;
+}
+
+.status-spark polyline {
+  fill: none;
+  stroke: var(--acc);
+  stroke-width: 1.2;
+  vector-effect: non-scaling-stroke;
+}
+
+.status-spark polygon {
+  fill: color-mix(in srgb, var(--acc) 14%, transparent);
+}
+
+/* Status 7-day timeline */
+.status-timeline {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.status-timeline h3 {
+  margin: 0 0 10px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mute);
+}
+
+.status-day-group {
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.status-day-group:first-of-type { border-top: 0; }
+
+.status-day-head {
+  font-size: 11.5px;
+  color: var(--fg);
+  font-weight: 600;
+  margin-bottom: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-day-clear {
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.status-day-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: 12px;
+}
+
+.status-footer-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.status-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.status-tip {
+  position: fixed;
+  z-index: 200;
+  pointer-events: none;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dot.maintenance { background: var(--acc); animation: scan-pulse 1.8s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .mon-reveal .vcard, .mon-reveal .grp, .status-card, .dot.maintenance {
+    animation: none !important;
+  }
+  .scan-bar-fill { transition: none !important; }
+}

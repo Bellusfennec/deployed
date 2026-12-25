@@ -612,7 +612,6 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     themeIcon: themeIconName,
     onLang: () => { setLang(getLang() === 'ru' ? 'en' : 'ru'); route(); },
     onTheme: () => cycleTheme(),
-    onSelfUpdate: () => openSelfUpdateModal(() => route()),
     onShortcuts: () => openShortcutsModal(),
     onSignOut: async () => { await api('logout', { method: 'POST' }).catch(() => {}); route(); },
   });
@@ -620,6 +619,7 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     'header',
     { class: 'top' },
     h('a', { class: 'brand', href: `#/p/${projectId}` }, icon('brand', 'ico-brand'), meta?.ui?.title || 'deployed'),
+    verEl,
     projects.length > 0 ? crumb.el : null,
     tabs,
     svcChipEl,
@@ -699,7 +699,7 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     if (s.error) { svcChipEl.replaceChildren(h('i', { class: 'dot muted' }), `${unitName}: ?`); svcChipEl.title = s.error; return; }
     const loop = s.sub === 'auto-restart' || s.active === 'failed', up = s.active === 'active' && s.sub === 'running';
     const cls = loop ? 'bad pulse' : up ? 'ok' : 'muted';
-    const text = loop ? (s.active === 'failed' ? 'failed' : 'crash loop') + (s.restarts ? ` · ${s.restarts}x` : '') : up ? 'running' + (s.uptime != null ? ` · ${fmtSec(s.uptime)}` : '') : s.active === 'activating' ? 'starting' : s.active === 'inactive' ? 'stopped' : s.active || '?';
+    const text = loop ? (s.active === 'failed' ? t('svcFailed') : t('svcCrashLoop')) + (s.restarts ? ` · ${s.restarts}x` : '') : up ? t('svcRunning') + (s.uptime != null ? ` · ${fmtSec(s.uptime)}` : '') : s.active === 'activating' ? t('svcStarting') : s.active === 'inactive' ? t('svcStopped') : s.active || '?';
     svcChipEl.replaceChildren(h('i', { class: `dot ${cls}` }), h('span', { class: cls.split(' ')[0] }, `${unitName}: ${text}`));
     svcChipEl.title = `${s.active} / ${s.sub}` + (s.restarts != null ? ` · NRestarts=${s.restarts}` : '');
   };
@@ -729,10 +729,7 @@ function buildHeader({ projectId, activeTab, signedIn }) {
       setLiveStatusVisual({ level: s.level });
     }
     if (snap.unit) renderSvcChipState(snap.unit, snap.unit.name);
-    if (snap.version) {
-      const curVer = snap.version.disk?.version || snap.version.running?.version;
-      utilMenu.setVersion({ label: curVer ? `v${curVer}` : '', updateAvailable: Boolean(snap.version.remote?.available) });
-    }
+    if (snap.version) refreshVersion();
   };
   let statusEs = null;
   let sseFails = 0;

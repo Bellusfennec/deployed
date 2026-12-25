@@ -7,6 +7,7 @@ import net from 'node:net';
 import os from 'node:os';
 import { dirname, join } from 'node:path';
 import tls from 'node:tls';
+import { buildPublicStatus } from './status-analytics.mjs';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -353,8 +354,11 @@ export class HostSampler {
       this.#prevCpu = { total, idle };
     }
 
-    const load = os.loadavg()[0];
-    if (Number.isFinite(load) && os.platform() !== 'win32') out.load = Math.round(load * 100) / 100;
+    const la = os.platform() !== 'win32' ? os.loadavg() : [];
+    if (Number.isFinite(la[0])) out.load = Math.round(la[0] * 100) / 100;
+    if (Number.isFinite(la[1])) out.load5 = Math.round(la[1] * 100) / 100;
+    if (Number.isFinite(la[2])) out.load15 = Math.round(la[2] * 100) / 100;
+    if (Number.isFinite(os.uptime())) out.uptime_sec = Math.round(os.uptime());
 
     // RAM / Swap
     let readMeminfo = false;
@@ -1192,113 +1196,14 @@ export class Monitor {
   }
 
   /** Public, sanitized status snapshot (no internal IPs, paths, unit names, or raw errors). */
-  getPublicStatus() {
-    const cfg = this.#config.monitor?.publicStatus ?? { enabled: false };
-    const allowList = Array.isArray(cfg.projects) && cfg.projects.length > 0 ? new Set(cfg.projects) : null;
-    const now = Math.floor(Date.now() / 1000);
-    const t24 = now - 86400;
-    const t7 = now - 7 * 86400;
-    const win24 = this.#samples.filter((s) => (s.ts ?? 0) >= t24);
-    const win7 = this.#samples.filter((s) => (s.ts ?? 0) >= t7);
-
-    const calcUptime = (samples, ids) => {
-      let ok = 0;
-      let total = 0;
-      for (const s of samples) {
-        let saw = false;
-        let bad = false;
-        for (const id of ids) {
-          const entry = s.c?.[id];
-          if (!entry) continue;
-          const code = entry[0];
-          if (code === 3) continue;
-          saw = true;
-          if (code === 0) bad = true;
-        }
-        if (saw) {
-          total += 1;
-          if (!bad) ok += 1;
-        }
-      }
-      return total ? Math.round((ok / total) * 1000) / 10 : null;
-    };
-
-    const services = [];
-    for (const p of this.#config.projects) {
-      if (allowList && !allowList.has(p.id)) continue;
-      const pid = p.id;
-      const diag = this.#latest.diagByProject[pid];
-      const projChecks = this.#latest.checksByProject[pid] ?? [];
-      const checkIds = projChecks.map((c) => c.id);
-      const lastHttp = [...projChecks].reverse().find((c) => c.ok && c.ms != null);
-
-      const numBuckets = 48;
-      const bucketSec = 86400 / numBuckets;
-      const buckets24h = Array.from({ length: numBuckets }, (_, i) => ({
-        t0: Math.floor(t24 + i * bucketSec),
-        t1: Math.floor(t24 + (i + 1) * bucketSec),
-        ok: 0,
-        bad: 0,
-        warn: 0,
-        total: 0,
-      }));
-      for (const s of win24) {
-        const idx = Math.min(numBuckets - 1, Math.max(0, Math.floor((s.ts - t24) / bucketSec)));
-        const b = buckets24h[idx];
-        let saw = false;
-        let anyBad = false;
-        let anyWarn = false;
-        for (const cid of checkIds) {
-          const entry = s.c?.[cid];
-          if (!entry) continue;
-          const code = entry[0];
-          if (code === 3) continue;
-          saw = true;
-          if (code === 0) anyBad = true;
-          else if (code === 2) anyWarn = true;
-        }
-        if (saw) {
-          b.total += 1;
-          if (anyBad) b.bad += 1;
-          else if (anyWarn) b.warn += 1;
-          else b.ok += 1;
-        }
-      }
-
-      const rawIncidents = this.#computeIncidents(win7, p, projChecks);
-      const incidents = rawIncidents.slice(0, 10).map((inc) => ({
-        start: inc.start,
-        end: inc.end,
-        duration: inc.dur ?? Math.max(0, (inc.end ?? inc.start) - inc.start),
-        ongoing: Boolean(inc.ongoing),
-        isDeploy: Boolean(inc.is_deploy),
-        cause: inc.is_deploy ? 'deploy' : 'disruption',
-      }));
-
-      services.push({
-        id: pid,
-        name: p.name || pid,
-        level: diag?.level || 'muted',
-        uptime24h: calcUptime(win24, checkIds),
-        uptime7d: calcUptime(win7, checkIds),
-        latencyMs: lastHttp?.ms ?? null,
-        buckets24h,
-        incidents,
-      });
-    }
-
-    let overall = 'muted';
-    if (services.some((s) => s.level === 'bad')) overall = 'bad';
-    else if (services.some((s) => s.level === 'warn')) overall = 'warn';
-    else if (services.some((s) => s.level === 'ok')) overall = 'ok';
-
-    return {
-      title: cfg.title || this.#config.ui?.title || 'Status',
-      description: cfg.description || '',
-      overall,
-      updatedAt: new Date().toISOString(),
-      services,
-    };
+  getPublicStatus({ maintenanceMap = {} } = {}) {
+    return buildPublicStatus({
+      config: this.#config,
+      samples: this.#samples,
+      latest: this.#latest,
+      computeIncidents: (win, proj, checks) => this.#computeIncidents(win, proj, checks),
+      maintenanceMap,
+    });
   }
 
   getSummary(projectId = null) {

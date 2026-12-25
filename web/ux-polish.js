@@ -181,13 +181,11 @@ export function createProjectBreadcrumb({ projects = [], currentId = null, activ
   };
 }
 
-/** Compact header utility menu housing language, theme, sound, shortcuts, version, and sign out. */
-export function createUtilityMenu({ meta, signedIn, getLang, themeIcon, onLang, onTheme, onSelfUpdate, onShortcuts, onSignOut }) {
+/** Compact header utility menu housing language, theme, sound, shortcuts, and sign out. */
+export function createUtilityMenu({ meta, signedIn, getLang, themeIcon, onLang, onTheme, onShortcuts, onSignOut }) {
   const pop = h('div', { class: 'util-menu-pop', role: 'menu', hidden: true });
-  const updateDot = h('i', { class: 'util-update-dot', hidden: true });
-  const btn = h('button', { type: 'button', class: 'util-menu-btn', title: t('utilMenu'), 'aria-label': t('utilMenu'), 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('moreVertical', 'ico-sm'), updateDot);
+  const btn = h('button', { type: 'button', class: 'util-menu-btn', title: t('utilMenu'), 'aria-label': t('utilMenu'), 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('moreVertical', 'ico-sm'));
   const wrap = h('div', { class: 'util-menu' }, btn, pop);
-  let versionLabel = '', hasUpdate = false;
   const close = () => { pop.hidden = true; btn.setAttribute('aria-expanded', 'false'); document.removeEventListener('click', onDocClick); document.removeEventListener('keydown', onKey); };
   const onDocClick = (e) => { if (!wrap.contains(e.target)) close(); };
   const onKey = (e) => { if (e.key === 'Escape') close(); };
@@ -196,8 +194,6 @@ export function createUtilityMenu({ meta, signedIn, getLang, themeIcon, onLang, 
   const renderPop = () => {
     const soundOn = isSoundEnabled(), curLang = getLang();
     pop.replaceChildren(
-      versionLabel ? menuItem('info', hasUpdate ? `${versionLabel} · ↑` : versionLabel, () => meta?.allowWebUpdate && onSelfUpdate?.(), { tail: hasUpdate ? h('i', { class: 'dot ok' }) : null }) : null,
-      versionLabel ? h('div', { class: 'util-sep' }) : null,
       menuItem('globe', `${t('language')}: ${curLang.toUpperCase()} → ${curLang === 'ru' ? 'EN' : 'RU'}`, onLang),
       menuItem(themeIcon(), `${t('theme')}: ${document.documentElement.dataset.theme || 'auto'}`, onTheme),
       menuItem(soundOn ? 'volume2' : 'volumeX', soundOn ? t('soundChimeOn') : t('soundChimeOff'), () => { setSoundEnabled(!soundOn); renderPop(); }, { close: false }),
@@ -211,10 +207,7 @@ export function createUtilityMenu({ meta, signedIn, getLang, themeIcon, onLang, 
     if (pop.hidden) { renderPop(); pop.hidden = false; btn.setAttribute('aria-expanded', 'true'); document.addEventListener('click', onDocClick); document.addEventListener('keydown', onKey); }
     else close();
   };
-  return {
-    el: wrap,
-    setVersion({ label = '', updateAvailable = false } = {}) { versionLabel = label; hasUpdate = Boolean(updateAvailable); updateDot.hidden = !hasUpdate; if (!pop.hidden) renderPop(); },
-  };
+  return { el: wrap };
 }
 
 /** Accessible keyboard shortcuts reference modal (triggered by `?`). */
@@ -337,17 +330,17 @@ export function renderUnitStatusCard(unitItem, st, { controlsEl = null } = {}) {
 }
 
 /** Highlights monitor strip buckets overlapping a clicked incident window. */
-export function highlightMonitorIncident(monRoot, inc, rowEl) {
-  if (!monRoot || !rowEl) return;
-  const already = rowEl.classList.contains('inc-active');
-  monRoot.querySelectorAll('.inc-row.inc-active').forEach((el) => el.classList.remove('inc-active'));
+export function highlightMonitorIncident(monRoot, inc, rowEl = null) {
+  if (!monRoot) return;
+  const already = Boolean(rowEl?.classList.contains('inc-active'));
+  monRoot.querySelectorAll('.inc-active').forEach((el) => el.classList.remove('inc-active'));
   monRoot.querySelectorAll('.strip').forEach((el) => el.classList.remove('has-inc-filter'));
   monRoot.querySelectorAll('.strip g.inc-highlight').forEach((el) => el.classList.remove('inc-highlight'));
   if (already || !inc) return;
   const start = Number(inc.start);
   const end = Number.isFinite(Number(inc.end)) ? Number(inc.end) : start + Number(inc.dur || 60);
   if (!Number.isFinite(start)) return;
-  rowEl.classList.add('inc-active');
+  rowEl?.classList.add('inc-active');
   monRoot.querySelectorAll('.strip').forEach((svg) => {
     let any = false;
     svg.querySelectorAll('g[data-t0][data-t1]').forEach((g) => {

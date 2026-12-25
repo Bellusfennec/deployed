@@ -272,8 +272,8 @@ export function renderCharts(container, timings, { onSelectRun } = {}) {
     const basis = okPts.length ? okPts : pts;
     const excluded = okPts.length ? pts.filter((p) => p.bad && p.v != null).length : 0;
     const med = median(basis.map((p) => p.v));
-    const sub = `med ${fmtSec(med)}${excluded ? ` · ${t('okRunsOnly')}` : ''}`;
-    container.append(cardEl(k, fmtSec(pts[pts.length - 1].v), sub, renderVisual(pts, 30, med, fmtSec, basis), k === 'total'));
+    const sub = `${t('statMed')} ${fmtSec(med)}${excluded ? ` · ${t('okRunsOnly')}` : ''}`;
+    container.append(cardEl(k === 'total' ? t('chartTotal') : k, fmtSec(pts[pts.length - 1].v), sub, renderVisual(pts, 30, med, fmtSec, basis), k === 'total'));
   }
 
   if (r.some((x) => x.healthAttempts)) {
@@ -285,6 +285,6 @@ export function renderCharts(container, timings, { onSelectRun } = {}) {
       tip: `${x.commit}${by(x)} · ${x.healthAttempts || 0} ${t('attemptsWord')}`,
     }));
     const maxA = Math.max(...pts.map((p) => p.v));
-    container.append(cardEl(t('healthAttempts'), pts[pts.length - 1].v, `max ${maxA}`, renderVisual(pts, 30, null, (v) => String(Math.round(v)))));
+    container.append(cardEl(t('healthAttempts'), pts[pts.length - 1].v, `${t('statMax')} ${maxA}`, renderVisual(pts, 30, null, (v) => String(Math.round(v)))));
   }
 }
