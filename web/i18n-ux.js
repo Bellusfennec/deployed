@@ -171,6 +171,17 @@ export const UX_EN = {
   statusNextRefresh: (s) => `auto ${s}s`,
   statusLatencyLabel: 'latency',
   statusPoweredBy: 'powered by deployed',
+  stratCommandHint: 'command: builds and runs in place inside workdir.',
+  stratReleasesHint: 'releases: atomic folders with symlink switch and instant rollback.',
+  rbOnHealthFail: 'On health-check fail (onHealthFail)',
+  rbOnStepFail: 'On any step fail (onStepFail)',
+  rbOff: 'Disabled (off)',
+  tipLoadAvg: (c) => `Average runnable tasks (1m/5m/15m). On ${c} cores, <${(c * 0.7).toFixed(1)} is healthy.`,
+  tipP95: '95th percentile latency: 95% of checks were faster than this.',
+  tipMttr: 'Mean Time To Recovery: average duration of outages.',
+  tipAutoMode: 'Auto: deploy on every git push. Manual: deploy only when clicked.',
+  tipHideNoise: 'Hides progress bars and verbose output. Errors are always shown.',
+  firstDeployReady: (br, st, n) => `Ready to deploy · branch ${br} · ${st} · ${n} steps`,
 };
 
 export const UX_RU = {
@@ -350,4 +361,15 @@ export const UX_RU = {
   statusNextRefresh: (s) => `авто ${s}с`,
   statusLatencyLabel: 'задержка',
   statusPoweredBy: 'работает на deployed',
+  stratCommandHint: 'command: сборка и запуск в одной папке workdir.',
+  stratReleasesHint: 'releases: атомарные папки релизов с быстрым откатом без простоя.',
+  rbOnHealthFail: 'При провале health-check (onHealthFail)',
+  rbOnStepFail: 'При ошибке любого шага (onStepFail)',
+  rbOff: 'Выключен (off)',
+  tipLoadAvg: (c) => `Средняя нагрузка (1м/5м/15м). Для ${c} ядер норма — ниже ${(c * 0.7).toFixed(1)}.`,
+  tipP95: '95-й перцентиль задержки: 95% проверок были быстрее этого значения.',
+  tipMttr: 'Среднее время восстановления после сбоя (MTTR).',
+  tipAutoMode: 'Авто: деплой при каждом git push. Вручную: только по кнопке.',
+  tipHideNoise: 'Скрывает прогресс-бары и служебный вывод. Ошибки всегда видны.',
+  firstDeployReady: (br, st, n) => `Готово к первому деплою · ветка ${br} · ${st} · шагов: ${n}`,
 };

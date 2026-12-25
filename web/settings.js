@@ -34,6 +34,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
     dirty = Boolean(val);
     dirtyBadge.hidden = !dirty;
     if (discardBtn) discardBtn.hidden = !dirty;
+    saveBtn.hidden = dirty;
     settingsBar?.classList.toggle('is-dirty', dirty);
     unsavedBar?.update({ dirty, count: dirty ? currentConfigDiff().length : 0 });
     serverWarnings.update();
@@ -1175,7 +1176,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
             const repoTest = createTestEndpointButton({ kind: 'git', getPayload: () => ({ repo: p.repo, branch: p.branch }), api });
             return h('div', { class: 'form-row span-2' }, h('label', null, t('projRepo')), h('div', { class: 'field-with-test' }, h('input', { type: 'text', value: p.repo || '', oninput: (e) => { p.repo = e.target.value; } }), repoTest.btn, repoTest.resEl));
           })(),
-          h('div', { class: 'form-row' }, h('label', null, t('projStrategy'), helpTip(t('helpStrategy'))), h('select', { onchange: (e) => { p.strategy = e.target.value; if (p.strategy === 'releases') p.release = p.release || { dir: `/var/www/${p.id}` }; else p.workdir = p.workdir || `/opt/${p.id}`; renderForm(); } }, h('option', { value: 'command', selected: strat === 'command' }, 'command'), h('option', { value: 'releases', selected: strat === 'releases' }, 'releases'))),
+          h('div', { class: 'form-row' }, h('label', null, t('projStrategy'), helpTip(t('helpStrategy'))), h('select', { onchange: (e) => { p.strategy = e.target.value; if (p.strategy === 'releases') p.release = p.release || { dir: `/var/www/${p.id}` }; else p.workdir = p.workdir || `/opt/${p.id}`; renderForm(); } }, h('option', { value: 'command', selected: strat === 'command' }, 'command'), h('option', { value: 'releases', selected: strat === 'releases' }, 'releases')), h('span', { class: 'inline-hint' }, t(strat === 'releases' ? 'stratReleasesHint' : 'stratCommandHint'))),
           strat === 'command'
             ? h('div', { class: 'form-row' }, h('label', null, t('projWorkdir')), h('input', { type: 'text', value: p.workdir || '', oninput: (e) => { p.workdir = e.target.value; } }))
             : h('div', { class: 'form-row' }, h('label', null, t('projReleaseDir')), h('input', { type: 'text', value: rel.dir || '', oninput: (e) => { rel.dir = e.target.value; } })),
@@ -1189,7 +1190,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
         ),
         collapsibleSection(t('projGroupDeploy'), 'rocket', h('div', null,
           h('div', { class: 'form-grid' },
-            h('div', { class: 'form-row' }, h('label', null, t('autoRollback'), helpTip(t('helpAutoRollback'))), h('select', { onchange: (e) => { p.autoRollback = e.target.value; } }, ...['onHealthFail', 'onStepFail', 'off'].map((v) => h('option', { value: v, selected: (p.autoRollback || 'onHealthFail') === v }, v)))),
+            h('div', { class: 'form-row' }, h('label', null, t('autoRollback'), helpTip(t('helpAutoRollback'))), h('select', { onchange: (e) => { p.autoRollback = e.target.value; } }, ...[['onHealthFail', 'rbOnHealthFail'], ['onStepFail', 'rbOnStepFail'], ['off', 'rbOff']].map(([v, k]) => h('option', { value: v, selected: (p.autoRollback || 'onHealthFail') === v }, t(k))))),
             (() => {
               const healthTest = createTestEndpointButton({ kind: 'health', getPayload: () => ({ url: relHealth.url || '' }), api });
               return h('div', { class: 'form-row' }, h('label', null, t('healthUrl'), helpTip(t('helpHealthUrl'))), h('div', { class: 'field-with-test' }, h('input', { type: 'text', 'data-validate': 'url', value: relHealth.url || '', placeholder: 'http://127.0.0.1:3000/health', oninput: (e) => { const v = e.target.value.trim(); const had = Boolean(rel.health?.url); if (v) rel.health = { ...(rel.health || {}), url: v }; else delete rel.health; if (Boolean(v) !== had) renderForm(); } }), healthTest.btn, healthTest.resEl));

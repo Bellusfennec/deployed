@@ -357,11 +357,11 @@ export function renderMonitor(
   const clsPct = (p) => (p == null ? '' : p > 90 ? 'bad' : p > 75 ? 'warn' : '');
 
   const cpuVal = host.cpu ?? [...hs].reverse().find((x) => x.cpu != null)?.cpu ?? null;
-  const { loadText, uptimeText } = formatHostLoad(host);
+  const { loadText, loadCls, loadTip, uptimeText } = formatHostLoad(host);
   const { freeGb, daysToFull } = computeDiskForecast(host, hs);
   const cpuCard = h('div', { class: 'vcard' },
     h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon('cpu', 'ico-sm'), 'CPU'), h('span', null, [host.cores ? `${host.cores} ${t('cores')}` : '', uptimeText].filter(Boolean).join(' · '))),
-    h('div', { class: 'v' }, cpuVal != null ? `${cpuVal}%` : '–', loadText ? h('small', null, loadText) : null),
+    h('div', { class: 'v' }, cpuVal != null ? `${cpuVal}%` : '–', loadText ? h('small', { class: loadCls || null, title: loadTip || null }, loadText) : null),
     sparkSvg(hs.map((x) => x.cpu), 100, vitalMode, { timestamps: hs.map((x) => x.t ?? x.ts), deploys, projectId, hostSeries: hs }),
   );
   const ramCard = h(
@@ -424,16 +424,16 @@ export function renderMonitor(
             ? h('small', null, h('a', { class: 'chk-ext', href: c.target, target: '_blank', rel: 'noopener noreferrer' }, c.target, ' ', icon('externalLink', 'ico-sm')))
             : h('small', null, c.target);
           const series = d.series?.[c.id], lat = computeCheckLatencyStats(series), lastErr = findLastCheckError(series);
-          const extraMeta = (lat.p95 != null || lat.degraded || lastErr) ? h('div', { class: 'chk-meta-row' },
-            lat.p95 != null ? h('span', null, `p95 ${lat.p95}ms`) : null,
+          const extraMeta = (lat.degraded || lastErr) ? h('div', { class: 'chk-meta-row' },
             lat.degraded ? h('span', { class: 'chk-deg-badge' }, t('degradedLatency', lat.pctDelta)) : null,
             lastErr ? h('button', { type: 'button', class: 'chk-last-err', onclick: (e) => highlightMonitorIncident(container, { start: lastErr.t0, end: lastErr.t1 }, e.currentTarget) }, t('lastErrChip', lastErr.agoText, lastErr.err)) : null,
           ) : null;
           return h('div', { class: 'chk' },
-            h('div', { class: 'chk-name', title: c.target }, h('i', { class: `dot ${cls}` }), nameContent, targetNode, extraMeta),
-            h('div', { class: 'chk-det', title: c.detail }, h('b', { class: cls }, c.detail), c.ms != null ? ` · ${c.ms}ms` : ''),
+            h('div', { class: 'chk-name', title: c.target }, h('i', { class: `dot ${cls}` }), nameContent, targetNode),
+            h('div', { class: 'chk-det', title: c.detail }, h('b', { class: cls }, c.detail), c.ms != null ? ` · ${c.ms}ms` : '', lat.p95 != null ? h('span', { class: 'dim', title: t('tipP95') }, ` · p95 ${lat.p95}ms`) : null),
             h('div', { class: `chk-up ${upCls}` }, c.uptime != null ? `${c.uptime}%` : '–'),
             stripMode === 'latency' ? latencyStripSvg(series, { deploys, projectId, hostSeries: hs }) : uptimeStripSvg(series, { deploys, projectId, hostSeries: hs }),
+            extraMeta,
           );
         }),
       );

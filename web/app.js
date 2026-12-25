@@ -1651,7 +1651,7 @@ function deployView(projectId, routeRunId, hdr) {
       const autoLocked = !meta?.allowConfigEdit && !p.autoDeploy;
       const modeSwitch = h(
         'div',
-        { class: 'mode-switch', role: 'group', 'aria-label': t('projAutoDeploy') },
+        { class: 'mode-switch', role: 'group', 'aria-label': t('projAutoDeploy'), title: t('tipAutoMode') },
         h(
           'button',
           {
@@ -1826,12 +1826,6 @@ function deployView(projectId, routeRunId, hdr) {
           },
           { title: t('daemonLog') },
         );
-      const daemonBtn = h(
-        'button',
-        { type: 'button', class: 'btn', onclick: openDaemonDrawer },
-        icon('scroll', 'ico-sm'),
-        t('daemonLog'),
-      );
       const notifySupported = typeof Notification !== 'undefined';
       let notifyOn = notifySupported && storeGet('deployed.notify') === '1' && Notification.permission === 'granted';
       const notifyBtn = notifySupported
@@ -1869,12 +1863,21 @@ function deployView(projectId, routeRunId, hdr) {
       const moreMenu = createActionMenu(t('moreActions'), [
         !busy ? { label: t('deployRef'), ico: 'tag', title: t('deployRefTitle'), onClick: () => openDeployRefModal(projectId, (ref) => { routeRunId = null; act(`projects/${projectId}/deploy`, { ref }, `${t('deployStarted')} (${ref})`); }) } : null,
         !busy && (p.plannedSteps?.length ?? 0) > 1 ? { label: t('customDeploy'), ico: 'sliders', onClick: openCustomDeployDrawer } : null,
+        { label: t('daemonLog'), ico: 'scroll', onClick: openDaemonDrawer },
         maint.enabled ? { label: t('maintNginxBtn'), ico: 'code', onClick: () => openNginxSnippetModal(projectId) } : null,
       ]);
       const sep = () => h('span', { class: 'nav-sep', 'aria-hidden': 'true' });
       navActions.replaceChildren(
-        ...[deployBtn, cancelBtn, modeSwitch, sep(), histBtn, relBtn, envBtn, maintBtn, cmdRollback, sep(), daemonBtn, moreMenu, notifyBtn].filter(Boolean),
+        ...[deployBtn, cancelBtn, modeSwitch, sep(), histBtn, relBtn, envBtn, maintBtn, cmdRollback, sep(), moreMenu, notifyBtn].filter(Boolean),
       );
+      if (!p.lastRun && !shownRun && !busy) {
+        summarySlot.replaceChildren(
+          h('div', { class: 'first-deploy-card' },
+            h('span', { class: 'k-ico' }, icon('rocket', 'ico-sm'), t('firstDeployReady', p.branch || 'main', p.strategy || 'command', p.plannedSteps?.length || 0)),
+            h('button', { type: 'button', class: 'btn primary', onclick: () => act(`projects/${projectId}/deploy`, {}, t('deployStarted')) }, icon('play', 'ico-sm'), t('deployNow')),
+          ),
+        );
+      }
       if (actionButtons.length > 0) {
         actionsBarSlot.hidden = false;
         actionsBarSlot.replaceChildren(
@@ -1952,7 +1955,7 @@ function deployView(projectId, routeRunId, hdr) {
 }
 
 function monitorView(projectId, hdr) {
-  const MON_RANGES = ['15m', '30m', '1h', '6h', '24h', '7d', '30d'];
+  const MON_RANGES = ['1h', '6h', '24h', '7d', '30d'];
   let range = storeGet('deployed.monRange') || '24h';
   if (!MON_RANGES.includes(range)) range = '24h';
   let stripMode = storeGet('deployed.monStripMode') || 'uptime';

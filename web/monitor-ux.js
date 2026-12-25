@@ -33,7 +33,7 @@ export function renderSlaBar(d) {
     { class: 'sla-strip' },
     item(t('slaDowntime'), fmtSec(s.downtimeSec), s.downtimeSec > 0 ? 'warn' : 'ok'),
     item(t('slaIncidents'), String(s.outageCount), s.outageCount > 0 ? 'bad' : 'ok'),
-    s.outageCount > 0 ? item(t('slaMttr'), fmtSec(s.mttrSec)) : null,
+    s.outageCount > 0 ? h('span', { class: 'sla-item', title: t('tipMttr') }, `${t('slaMttr')}:`, h('b', null, fmtSec(s.mttrSec))) : null,
     s.streakSec != null ? item(t('slaStreak'), fmtSec(s.streakSec), s.streakSec === 0 ? 'bad' : 'ok') : null,
   );
 }
@@ -94,12 +94,15 @@ export function computeDiskForecast(host = {}, hostSeries = []) {
   return { freeGb, daysToFull };
 }
 
-/** Formats loadavg 1m/5m/15m and host uptime label. */
+/** Formats loadavg 1m/5m/15m (colored vs cores) and host uptime label. */
 export function formatHostLoad(host = {}) {
   const parts = [host.load, host.load5, host.load15].filter((x) => x != null && Number.isFinite(x));
   const loadText = parts.length ? `load ${parts.join(' / ')}` : '';
+  const cores = Number(host.cores) || 0;
+  const loadCls = cores > 0 && Number.isFinite(host.load) ? (host.load > cores ? 'bad' : host.load >= cores * 0.7 ? 'warn' : '') : '';
+  const loadTip = cores > 0 && loadText ? t('tipLoadAvg', cores) : '';
   const uptimeText = Number.isFinite(host.uptime_sec) && host.uptime_sec > 0 ? t('hostUptime', fmtSec(host.uptime_sec)) : '';
-  return { loadText, uptimeText };
+  return { loadText, loadCls, loadTip, uptimeText };
 }
 
 /** Computes ±15m before/after latency and CPU delta around a deploy timestamp. */

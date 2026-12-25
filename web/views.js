@@ -512,7 +512,7 @@ export class LogView {
           { class: 'logbar-left' },
           this.modeBox,
           this.foldAllBtn,
-          h('label', null, this.noise, t('hideNoise')),
+          h('label', { title: t('tipHideNoise') }, this.noise, t('hideNoise')),
           this.errOnlyBtn,
           this.filterInput,
           this.matchInfo,
