@@ -210,20 +210,34 @@ function render(data) {
     );
   });
 
-  const timeline = Array.isArray(data.timeline7d) && data.timeline7d.length > 0
-    ? h('section', { class: 'status-timeline' },
-        h('h3', { text: t('statusTimelineTitle') }),
-        ...data.timeline7d.map((g) => h('div', { class: 'status-day-group' },
+  const tlGroups = [];
+  if (Array.isArray(data.timeline7d) && data.timeline7d.length > 0) {
+    const anyInc = data.timeline7d.some((g) => g.items.length > 0);
+    if (!anyInc) {
+      tlGroups.push(h('div', { class: 'status-day-clear' }, h('i', { class: 'dot ok' }), t('statusDayClear')));
+    } else {
+      let quiet = [];
+      const flushQuiet = () => {
+        if (!quiet.length) return;
+        const lbl = quiet.length === 1 ? quiet[0] : `${quiet[quiet.length - 1]} – ${quiet[0]}`;
+        tlGroups.push(h('div', { class: 'status-day-group' }, h('div', { class: 'status-day-clear', text: `${lbl} · ${t('statusDayClear')}` })));
+        quiet = [];
+      };
+      for (const g of data.timeline7d) {
+        if (!g.items.length) { quiet.push(g.day); continue; }
+        flushQuiet();
+        tlGroups.push(h('div', { class: 'status-day-group' },
           h('div', { class: 'status-day-head', text: g.day }),
-          g.items.length === 0
-            ? h('div', { class: 'status-day-clear', text: t('statusDayClear') })
-            : g.items.map((it) => h('div', { class: 'status-day-row' },
-                h('span', null, h('strong', { text: it.serviceName }), ` · ${it.isDeploy ? t('statusDeploy') : t('statusDisruption')}`),
-                h('span', { class: `mono ${it.ongoing ? 'bad' : 'dim'}`, text: `${fmtDateTime(it.start)} · ${it.ongoing ? t('statusOngoing') : `${t('statusResolved')} (${fmtSec(it.duration || 0)})`}` }),
-              )),
-        )),
-      )
-    : null;
+          g.items.map((it) => h('div', { class: 'status-day-row' },
+            h('span', null, h('strong', { text: it.serviceName }), ` · ${it.isDeploy ? t('statusDeploy') : t('statusDisruption')}`),
+            h('span', { class: `mono ${it.ongoing ? 'bad' : 'dim'}`, text: `${fmtDateTime(it.start)} · ${it.ongoing ? t('statusOngoing') : `${t('statusResolved')} (${fmtSec(it.duration || 0)})`}` }),
+          )),
+        ));
+      }
+      flushQuiet();
+    }
+  }
+  const timeline = tlGroups.length ? h('section', { class: 'status-timeline' }, h('h3', { text: t('statusTimelineTitle') }), ...tlGroups) : null;
 
   const refreshBtn = h('button', { type: 'button', class: 'btn ghost status-ctrl-btn' }, icon('refresh', 'ico-sm'), t('statusRefreshNow'));
   refreshBtn.addEventListener('click', () => { countdown = 30; load(); });

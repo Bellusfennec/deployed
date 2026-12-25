@@ -2,7 +2,7 @@ import { fmtDateTime, fmtSec, fmtTime, getLang, t } from './i18n.js';
 import { icon } from './icons.js';
 import { ensureChartTooltip, h, helpTip, showToast } from './views.js';
 import { highlightMonitorIncident } from './ux-polish.js';
-import { computeCheckLatencyStats, computeDeployImpact, computeDiskForecast, createScanProgressBar, findLastCheckError, formatHostLoad, renderSlaBar } from './monitor-ux.js';
+import { computeCheckLatencyStats, computeDeployImpact, computeDiskForecast, findLastCheckError, formatHostLoad, renderSlaBar } from './monitor-ux.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const svgEl = (tag, attrs = {}, children = []) => {
@@ -343,14 +343,10 @@ export function renderMonitor(
       h('div', { class: 'diag-title' }, h('i', { class: `dot ${lvl}${lvl === 'bad' ? ' pulse' : ''}` }), diag.title || '—'),
       h('div', { class: 'diag-sub k-ico' }, `${pubUp}${d.interval}s · ${d.samples} ${t('samplesPts')}`, statusLink, badgeBtn, reportBtn),
     ),
-    h(
-      'div',
-      { class: 'diag-sub' },
-      diag.detail || '',
-      d.storageWarn ? h('span', { class: 'warn' }, ` · ${d.storageWarn}`) : null,
-    ),
+    lvl !== 'ok' || d.storageWarn
+      ? h('div', { class: 'diag-sub' }, lvl !== 'ok' ? (diag.detail || '') : '', d.storageWarn ? h('span', { class: 'warn' }, `${lvl !== 'ok' ? ' · ' : ''}${d.storageWarn}`) : null)
+      : null,
     h('div', { class: 'chains' }, chainRow(t('trafficChain'), appChain, t('helpTrafficChain'), projectId), chainRow(t('hostNetChain'), d.chains?.net || [], t('helpHostNetChain'), projectId)),
-    h('div', { class: 'diag-sub' }, createScanProgressBar(d.interval, Date.now()).el),
     renderSlaBar(d),
   );
 

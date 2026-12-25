@@ -3,6 +3,7 @@ import { fmtDateTime, fmtNowTime, fmtRelative, fmtSec, fmtTime, getLang, setLang
 import { icon } from './icons.js';
 import { analyzeRunLog, computeRunProgress } from './log-analysis.js';
 import { createWowStage, renderMonitor } from './monitor.js';
+import { createScanProgressBar } from './monitor-ux.js';
 import { initModals, openDeployRefModal, openDiskModal, openEnvEditorModal, openNginxSnippetModal, openSelfUpdateModal } from './modals.js';
 import { settingsView } from './settings.js';
 import { createActionMenu, describeCron, openConfirmModal, renderEmptyPanelView } from './ux-helpers.js';
@@ -1449,9 +1450,7 @@ function deployView(projectId, routeRunId, hdr) {
       }
       items.push(h('span', { class: 'branch-chip' }, h('i', { class: `dot ${brCls}` }), icon('gitBranch', 'ico-sm'), brText));
     }
-    if (L?.ts) {
-      items.push(h('span', { class: 'muted small' }, L.ts.slice(5, 16).replace('T', ' ')));
-    } else if (!L) {
+    if (!L) {
       items.push(h('span', { class: 'muted small' }, t('noDeploysYet')));
     }
     for (const l of logsList) {
@@ -2014,7 +2013,9 @@ function monitorView(projectId, hdr) {
     t('deployMarkers'),
   );
   const recheckBtn = h('button', { type: 'button', class: 'btn' }, icon('refresh', 'ico-sm'), t('recheck').replace(/^↻\s*/u, ''));
-  const ctrl = h('div', { class: 'mon-ctrl' }, rngBox, stripBox, vitalBox, deployToggleBtn, recheckBtn);
+  const scanSlot = h('span', { class: 'scan-slot', style: 'margin-left:auto' });
+  let scanBar = null;
+  const ctrl = h('div', { class: 'mon-ctrl' }, rngBox, stripBox, vitalBox, deployToggleBtn, recheckBtn, scanSlot);
   const body = h('div', { class: 'mon' });
   const root = h('main', null, ctrl, body);
 
@@ -2290,6 +2291,9 @@ function monitorView(projectId, hdr) {
       writeCache(range, data);
       wowStage = null;
       redraw({ animateReveal: !hasRenderedReal, stale: false });
+      scanBar?.destroy();
+      scanBar = createScanProgressBar(data.interval, Date.now());
+      scanSlot.replaceChildren(scanBar.el);
       hasRenderedReal = true;
       hdr.setConnState('online');
       scheduleNext(15000);
@@ -2312,6 +2316,7 @@ function monitorView(projectId, hdr) {
       clearTimeout(pollTimer);
       clearTimeout(recoverHudTimer);
       clearInterval(countdownTimer);
+      scanBar?.destroy();
     },
   };
 }
@@ -2522,12 +2527,13 @@ function unitsView(projectId, hdr, initialTarget = null) {
         const cls = statusDotCls(st);
         const dot = unitDots.get(selected.id);
         if (dot) dot.className = `dot ${cls}`;
-        statusEl.replaceChildren(h('i', { class: `dot ${cls}` }), st.error ? st.error : `${st.active}/${st.sub}${st.uptime != null ? ` · ${fmtSec(st.uptime)}` : ''}`);
+        statusEl.hidden = true;
         renderControls(st);
         unitCardSlot.replaceChildren(renderUnitStatusCard(selected, st, { controlsEl }) || '');
         logView.setText(j.text || '');
       } else {
         unitCardSlot.replaceChildren();
+        statusEl.hidden = false;
         statusEl.textContent = selected.label;
         const res = await api(`logs/${encodeURIComponent(selected.id)}?project=${encodeURIComponent(projectId)}`);
         logView.setText(res.text || '');

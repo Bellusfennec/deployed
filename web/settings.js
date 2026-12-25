@@ -190,7 +190,6 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
                     if (res?.report) {
                       doctorBadge.className = `pill ${res.report.ok ? 'success' : 'failed'}`;
                       doctorBadge.textContent = res.report.ok ? t('doctorAllOk') : t('doctorIssues');
-                      doctorBox.open = !res.report.ok;
                       doctorBody.replaceChildren(renderDoctorReport(res.report));
                       configWritable = res.report.configWritable !== false;
                       webFixReady = res.report.webFixReady !== false;
@@ -283,7 +282,6 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
               showToast(res?.restarting ? `${t('doctorFixed')} · ${t('updating')}` : t('doctorFixed'), 'ok');
               doctorBadge.className = `pill ${res.report.ok ? 'success' : 'failed'}`;
               doctorBadge.textContent = res.report.ok ? t('doctorAllOk') : t('doctorIssues');
-              doctorBox.open = !res.report.ok;
               doctorBody.replaceChildren(renderDoctorReport(res.report));
               configWritable = res.report.configWritable !== false;
               webFixReady = res.report.webFixReady !== false;
@@ -323,7 +321,6 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
       const rep = await api('doctor');
       doctorBadge.className = `pill ${rep.ok ? 'success' : 'failed'}`;
       doctorBadge.textContent = rep.ok ? t('doctorAllOk') : t('doctorIssues');
-      doctorBox.open = !rep.ok;
       doctorBody.replaceChildren(renderDoctorReport(rep));
       configWritable = rep.configWritable !== false;
       webFixReady = rep.webFixReady !== false;
@@ -1812,7 +1809,7 @@ export function settingsView(hdr, { api, getMeta, setMeta, applyUiConfig, setTim
   unsavedBar = createUnsavedBar({ onReviewDiff: () => openConfigDiffModal(currentConfigDiff(), { onSave: saveAll }), onDiscard: onDiscardAll, onSave: saveAll });
   const searchBar = createSettingsSearchInput(formBody);
   const subNavRow = h('div', { class: 'settings-subnav-row' }, formSubTabs, searchBar);
-  settingsBar = h('div', { class: 'subnav settings-bar is-sticky' }, h('strong', null, t('configTitle')), segTabs, dirtyBadge, h('div', { class: 'nav-actions' }, pasteBtn, fmtBtn, discardBtn, saveBtn));
+  settingsBar = h('div', { class: 'subnav settings-bar is-sticky' }, h('strong', null, t('configTitle')), segTabs, h('div', { class: 'nav-actions' }, pasteBtn, fmtBtn, saveBtn));
   const box = h('main', { class: 'settings-box' }, doctorBox, permBanner, serverWarnings.el, settingsBar, subNavRow, errEl, formBody, editor, unsavedBar.el, shortcutsFooter);
 
   api('config').then((res) => {
