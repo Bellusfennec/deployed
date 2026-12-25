@@ -1,4 +1,5 @@
 import { fmtRelative, fmtSec, t } from './i18n.js';
+import { icon } from './icons.js';
 import { h } from './views.js';
 
 /** Computes SLA summary metrics (downtime, outage count, MTTR, streak) from monitor payload. */
@@ -24,17 +25,18 @@ export function computeSlaStats(d) {
   return { downtimeSec, outageCount, mttrSec, streakSec };
 }
 
-/** Renders compact SLA summary strip inside the Monitor banner. */
+/** Renders compact SLA summary strip with stateful icons inside the Monitor banner. */
 export function renderSlaBar(d) {
   const s = computeSlaStats(d);
-  const item = (lbl, val, cls = '') => h('span', { class: `sla-item${cls ? ` ${cls}` : ''}` }, `${lbl}:`, h('b', null, val));
+  const item = (ico, lbl, val, cls = '', tip = null) =>
+    h('span', { class: `sla-item${cls ? ` ${cls}` : ''}`, title: tip || null }, icon(ico, `ico-sm${cls === 'ok' ? ' sla-ico-ok' : cls === 'bad' ? ' sla-ico-bad' : ''}`), `${lbl}:`, h('b', null, val));
   return h(
     'div',
     { class: 'sla-strip' },
-    item(t('slaDowntime'), fmtSec(s.downtimeSec), s.downtimeSec > 0 ? 'warn' : 'ok'),
-    item(t('slaIncidents'), String(s.outageCount), s.outageCount > 0 ? 'bad' : 'ok'),
-    s.outageCount > 0 ? h('span', { class: 'sla-item', title: t('tipMttr') }, `${t('slaMttr')}:`, h('b', null, fmtSec(s.mttrSec))) : null,
-    s.streakSec != null ? item(t('slaStreak'), fmtSec(s.streakSec), s.streakSec === 0 ? 'bad' : 'ok') : null,
+    item('clock', t('slaDowntime'), fmtSec(s.downtimeSec), s.downtimeSec > 0 ? 'warn' : 'ok'),
+    item(s.outageCount > 0 ? 'alertTriangle' : 'shieldCheck', t('slaIncidents'), String(s.outageCount), s.outageCount > 0 ? 'bad' : 'ok'),
+    s.outageCount > 0 ? item('refresh', t('slaMttr'), fmtSec(s.mttrSec), '', t('tipMttr')) : null,
+    s.streakSec != null ? item('activity', t('slaStreak'), fmtSec(s.streakSec), s.streakSec === 0 ? 'bad' : 'ok') : null,
   );
 }
 
@@ -94,13 +96,16 @@ export function computeDiskForecast(host = {}, hostSeries = []) {
   return { freeGb, daysToFull };
 }
 
-/** Formats loadavg 1m/5m/15m (colored vs cores) and host uptime label. */
+/** Formats loadavg (single value + trend arrow colored vs cores) and host uptime label. */
 export function formatHostLoad(host = {}) {
   const parts = [host.load, host.load5, host.load15].filter((x) => x != null && Number.isFinite(x));
-  const loadText = parts.length ? `load ${parts.join(' / ')}` : '';
+  const trendSym = host.load != null && host.load15 != null
+    ? (host.load > host.load15 * 1.25 && host.load - host.load15 >= 0.2 ? ' ↗' : host.load < host.load15 * 0.75 && host.load15 - host.load >= 0.2 ? ' ↘' : '')
+    : '';
+  const loadText = host.load != null && Number.isFinite(host.load) ? `load ${host.load}${trendSym}` : '';
   const cores = Number(host.cores) || 0;
   const loadCls = cores > 0 && Number.isFinite(host.load) ? (host.load > cores ? 'bad' : host.load >= cores * 0.7 ? 'warn' : '') : '';
-  const loadTip = cores > 0 && loadText ? t('tipLoadAvg', cores) : '';
+  const loadTip = cores > 0 && parts.length ? `${parts.join(' / ')} — ${t('tipLoadAvg', cores)}` : '';
   const uptimeText = Number.isFinite(host.uptime_sec) && host.uptime_sec > 0 ? t('hostUptime', fmtSec(host.uptime_sec)) : '';
   return { loadText, loadCls, loadTip, uptimeText };
 }
@@ -130,18 +135,38 @@ export function computeDeployImpact(depTs, hostSeries = [], appBuckets = []) {
   return latTxt || cpuTxt ? t('deployImpact', latTxt || '—', cpuTxt) : '';
 }
 
-/** Renders a live ticking freshness + next-scan progress bar. */
+/** Renders a crisp animated SVG countdown ring with full freshness tooltip. */
 export function createScanProgressBar(intervalSec = 30, updatedTs = Date.now()) {
   const sec = Math.max(5, Number(intervalSec) || 30);
+  const NS = 'http://www.w3.org/2000/svg';
+  const r = 6;
+  const circ = 2 * Math.PI * r;
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('class', 'scan-ring');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  const bg = document.createElementNS(NS, 'circle');
+  bg.setAttribute('class', 'scan-ring-bg');
+  bg.setAttribute('cx', '8');
+  bg.setAttribute('cy', '8');
+  bg.setAttribute('r', String(r));
+  const fg = document.createElementNS(NS, 'circle');
+  fg.setAttribute('class', 'scan-ring-fg');
+  fg.setAttribute('cx', '8');
+  fg.setAttribute('cy', '8');
+  fg.setAttribute('r', String(r));
+  fg.setAttribute('stroke-dasharray', circ.toFixed(2));
+  svg.append(bg, fg);
   const lbl = h('span');
-  const fill = h('div', { class: 'scan-bar-fill' });
-  const el = h('span', { class: 'scan-meta' }, lbl, h('span', { class: 'scan-bar-track' }, fill));
+  const el = h('span', { class: 'scan-meta' }, svg, lbl);
 
   const tick = () => {
     const elapsed = Math.max(0, Math.floor((Date.now() - updatedTs) / 1000));
     const rem = Math.max(0, sec - (elapsed % sec));
-    lbl.textContent = t('nextScanIn', fmtSec(elapsed), fmtSec(rem));
-    fill.style.width = `${Math.min(100, Math.round(((sec - rem) / sec) * 100))}%`;
+    const frac = (sec - rem) / sec;
+    fg.setAttribute('stroke-dashoffset', (circ * (1 - frac)).toFixed(2));
+    lbl.textContent = fmtSec(rem);
+    el.title = t('nextScanIn', fmtSec(elapsed), fmtSec(rem));
   };
   tick();
   const timer = setInterval(() => {

@@ -341,7 +341,7 @@ export function renderMonitor(
       'div',
       { class: 'diag-top' },
       h('div', { class: 'diag-title' }, h('i', { class: `dot ${lvl}${lvl === 'bad' ? ' pulse' : ''}` }), diag.title || '—'),
-      h('div', { class: 'diag-sub k-ico' }, `${pubUp}${d.interval}s · ${d.samples} ${t('samplesPts')}`, statusLink, badgeBtn, reportBtn),
+      h('div', { class: 'diag-sub k-ico', title: `${d.samples} samples` }, `${pubUp}`, icon('activity', 'ico-sm'), fmtSec(d.interval), statusLink, badgeBtn, reportBtn),
     ),
     lvl !== 'ok' || d.storageWarn
       ? h('div', { class: 'diag-sub' }, lvl !== 'ok' ? (diag.detail || '') : '', d.storageWarn ? h('span', { class: 'warn' }, `${lvl !== 'ok' ? ' · ' : ''}${d.storageWarn}`) : null)
@@ -360,7 +360,7 @@ export function renderMonitor(
   const { loadText, loadCls, loadTip, uptimeText } = formatHostLoad(host);
   const { freeGb, daysToFull } = computeDiskForecast(host, hs);
   const cpuCard = h('div', { class: 'vcard' },
-    h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon('cpu', 'ico-sm'), 'CPU'), h('span', null, [host.cores ? `${host.cores} ${t('cores')}` : '', uptimeText].filter(Boolean).join(' · '))),
+    h('div', { class: 'k' }, h('span', { class: 'k-ico' }, icon('cpu', 'ico-sm'), 'CPU'), h('span', { class: 'k-ico' }, host.cores ? `${host.cores} ${t('cores')}` : '', uptimeText ? icon('clock', 'ico-sm') : null, uptimeText)),
     h('div', { class: 'v' }, cpuVal != null ? `${cpuVal}%` : '–', loadText ? h('small', { class: loadCls || null, title: loadTip || null }, loadText) : null),
     sparkSvg(hs.map((x) => x.cpu), 100, vitalMode, { timestamps: hs.map((x) => x.t ?? x.ts), deploys, projectId, hostSeries: hs }),
   );
@@ -425,12 +425,13 @@ export function renderMonitor(
             : h('small', null, c.target);
           const series = d.series?.[c.id], lat = computeCheckLatencyStats(series), lastErr = findLastCheckError(series);
           const extraMeta = (lat.degraded || lastErr) ? h('div', { class: 'chk-meta-row' },
-            lat.degraded ? h('span', { class: 'chk-deg-badge' }, t('degradedLatency', lat.pctDelta)) : null,
-            lastErr ? h('button', { type: 'button', class: 'chk-last-err', onclick: (e) => highlightMonitorIncident(container, { start: lastErr.t0, end: lastErr.t1 }, e.currentTarget) }, t('lastErrChip', lastErr.agoText, lastErr.err)) : null,
+            lat.degraded ? h('span', { class: 'chk-deg-badge', title: t('tipP95') }, icon('zap', 'ico-sm deg-ico'), t('degradedLatency', lat.pctDelta)) : null,
+            lastErr ? h('button', { type: 'button', class: 'chk-last-err', onclick: (e) => highlightMonitorIncident(container, { start: lastErr.t0, end: lastErr.t1 }, e.currentTarget) }, icon('alertTriangle', 'ico-sm'), t('lastErrChip', lastErr.agoText, lastErr.err)) : null,
           ) : null;
+          const detTitle = [c.detail, lat.med != null ? `med ${lat.med}ms` : '', lat.p95 != null ? `p95 ${lat.p95}ms · ${t('tipP95')}` : ''].filter(Boolean).join(' · ');
           return h('div', { class: 'chk' },
             h('div', { class: 'chk-name', title: c.target }, h('i', { class: `dot ${cls}` }), nameContent, targetNode),
-            h('div', { class: 'chk-det', title: c.detail }, h('b', { class: cls }, c.detail), c.ms != null ? ` · ${c.ms}ms` : '', lat.p95 != null ? h('span', { class: 'dim', title: t('tipP95') }, ` · p95 ${lat.p95}ms`) : null),
+            h('div', { class: 'chk-det', title: detTitle }, h('b', { class: cls }, c.detail), c.ms != null ? ` · ${c.ms}ms` : '', lat.degraded ? icon('zap', 'ico-sm deg-ico') : null),
             h('div', { class: `chk-up ${upCls}` }, c.uptime != null ? `${c.uptime}%` : '–'),
             stripMode === 'latency' ? latencyStripSvg(series, { deploys, projectId, hostSeries: hs }) : uptimeStripSvg(series, { deploys, projectId, hostSeries: hs }),
             extraMeta,

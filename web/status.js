@@ -196,7 +196,7 @@ function render(data) {
       h('span', { text: `${t('statusRange7d')}: ${svc.uptime7d != null ? `${svc.uptime7d}%` : '—'}` }),
       svc.uptime30d != null ? h('span', { text: `${t('statusRange30d')}: ${svc.uptime30d}%` }) : null,
       svc.latencyMs != null ? h('span', { text: `${svc.latencyMs}ms${svc.latencyP95 != null ? ` (p95 ${svc.latencyP95}ms)` : ''}` }) : null,
-      h('span', { class: incCount === 0 ? 'ok' : svc.incidents.some((i) => i.ongoing) ? 'bad' : 'warn', text: t('statusIncCount', incCount) }),
+      h('span', { class: `k-ico ${incCount === 0 ? 'ok' : svc.incidents.some((i) => i.ongoing) ? 'bad' : 'warn'}` }, icon(incCount === 0 ? 'shieldCheck' : 'alertTriangle', 'ico-sm'), t('statusIncCount', incCount)),
     );
     return h('section', { class: 'status-card' },
       h('div', { class: 'status-card-head' },
@@ -241,7 +241,7 @@ function render(data) {
 
   const refreshBtn = h('button', { type: 'button', class: 'btn ghost status-ctrl-btn' }, icon('refresh', 'ico-sm'), t('statusRefreshNow'));
   refreshBtn.addEventListener('click', () => { countdown = 30; load(); });
-  const nextEl = h('span', { class: 'dim mono', id: 'status-next', text: t('statusNextRefresh', countdown) });
+  const nextEl = h('span', { class: 'scan-meta', title: t('statusRefreshNow') }, icon('refresh', 'ico-sm'), h('span', { class: 'dim mono', id: 'status-next', text: t('statusNextRefresh', countdown) }));
 
   const footer = h('footer', { class: 'status-footer mono dim' },
     h('div', { class: 'status-footer-links' },

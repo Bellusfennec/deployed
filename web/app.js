@@ -1955,7 +1955,7 @@ function deployView(projectId, routeRunId, hdr) {
 }
 
 function monitorView(projectId, hdr) {
-  const MON_RANGES = ['1h', '6h', '24h', '7d', '30d'];
+  const MON_RANGES = ['15m', '30m', '1h', '6h', '24h', '7d', '30d'];
   let range = storeGet('deployed.monRange') || '24h';
   if (!MON_RANGES.includes(range)) range = '24h';
   let stripMode = storeGet('deployed.monStripMode') || 'uptime';
