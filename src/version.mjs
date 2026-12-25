@@ -122,7 +122,7 @@ export class CodeWatcher {
     if (!enabled) return;
     clearInterval(this.#timer);
     this.#timer = setInterval(() => {
-      this.#tick({ scheduler, onRestart, log }).catch(() => {});
+      this.#tick({ scheduler, onRestart, log }).catch((err) => log(`code-watcher error: ${err.message}`));
     }, 5000);
     this.#timer.unref?.();
   }

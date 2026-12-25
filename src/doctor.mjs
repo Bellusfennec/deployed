@@ -711,13 +711,21 @@ export async function repairConfigPermissions(
   const fileMode = editable ? 0o600 : 0o640;
   const cfgDir = dirname(configPath);
   if (!UNSAFE_CHOWN_DIRS.has(cfgDir) && (await probeFn(cfgDir, fsConstants.F_OK)) === 'ok') {
-    await chownFn(cfgDir, ownerUid, details.gid).catch(() => {});
-    await chmodFn(cfgDir, 0o750).catch(() => {});
+    await chownFn(cfgDir, ownerUid, details.gid).catch((err) => {
+      if (err?.code !== 'ENOENT') log(`Warning: could not chown ${cfgDir}: ${err.message}`);
+    });
+    await chmodFn(cfgDir, 0o750).catch((err) => {
+      if (err?.code !== 'ENOENT') log(`Warning: could not chmod ${cfgDir}: ${err.message}`);
+    });
     log(`Updated ${cfgDir} ownership (${ownerUid}:${details.gid}) and mode 0750`);
   }
   if ((await probeFn(configPath, fsConstants.F_OK)) === 'ok') {
-    await chownFn(configPath, ownerUid, details.gid).catch(() => {});
-    await chmodFn(configPath, fileMode).catch(() => {});
+    await chownFn(configPath, ownerUid, details.gid).catch((err) => {
+      if (err?.code !== 'ENOENT') log(`Warning: could not chown ${configPath}: ${err.message}`);
+    });
+    await chmodFn(configPath, fileMode).catch((err) => {
+      if (err?.code !== 'ENOENT') log(`Warning: could not chmod ${configPath}: ${err.message}`);
+    });
     log(`Updated ${configPath} ownership (${ownerUid}:${details.gid}) and mode 0${fileMode.toString(8)}`);
   }
   if (editable) {

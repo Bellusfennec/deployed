@@ -26,7 +26,7 @@ async function writeJson(path, value) {
       return await rename(tmp, path);
     } catch (error) {
       if (attempt >= 8 || !BUSY.has(error.code)) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 15 * (attempt + 1)));
+      await new Promise((r) => setTimeout(r, 15 * (attempt + 1)));
     }
   }
 }

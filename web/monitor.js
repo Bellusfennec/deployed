@@ -210,10 +210,10 @@ function buildReportMarkdown(d) {
   if (appChain.length) lines.push(`- **Traffic:** ${appChain.join(' -> ')}`);
   const netChain = (d.chains?.net || []).map((c) => `${c.label}: ${c.detail}${c.ms != null ? ` (${c.ms}ms)` : ''}`);
   if (netChain.length) lines.push(`- **Host Net:** ${netChain.join(' -> ')}`);
-  const h = d.host || {};
+  const hostInfo = d.host || {};
   const tls = d.tls;
   lines.push(
-    `- **Host:** CPU ${h.cpu ?? '–'}% · RAM ${h.ram_pct ?? '–'}% (${h.ram_used_gb ?? '?'}/${h.ram_total_gb ?? '?'} GB) · Disk ${h.disk_pct ?? '–'}%`
+    `- **Host:** CPU ${hostInfo.cpu ?? '–'}% · RAM ${hostInfo.ram_pct ?? '–'}% (${hostInfo.ram_used_gb ?? '?'}/${hostInfo.ram_total_gb ?? '?'} GB) · Disk ${hostInfo.disk_pct ?? '–'}%`
     + (tls ? ` · TLS ${tls.days ?? '?'}d (${tls.cn})` : ''),
   );
   const badChecks = (d.checks || []).filter((c) => c.state === 'bad' || c.state === 'warn');

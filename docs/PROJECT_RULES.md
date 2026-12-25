@@ -57,11 +57,19 @@ Every path that the daemon or Web UI writes to, and every privileged 1-click UI 
 - **Validate sudoers before install.** Any write to `/etc/sudoers.d/*` must pass `visudo -cf` on a temp file before atomic `rename()`.
 - **No secret leakage.** Never log or expose tokens, passwords, or `.env` secrets in error messages or Doctor output.
 
-## 5. Testing & Verification
+## 5. Code Quality & Discipline
 
-- Every change to permissions, `doctor`, or API error contracts must include unit tests in `test/`.
-- Run the full suite before finishing:
+- **Reproduce first, no crutches.** Fix root causes instead of adding workarounds; avoid duplicated logic (reuse shared helpers).
+- **Keep comments minimal and modules focused.** Comment only non-obvious invariants or security decisions; keep new modules cohesive and avoid growing monolithic files.
+- **Keep the repo clean.** Never commit stray logs, scratch scripts, or temp files.
+- **Commits & secrets.** Use Conventional Commits in English without `Co-Authored-By`; never commit secrets.
+
+## 6. Testing & Verification
+
+- **Test risk, not wording or pixels.** Prioritize permissions, data integrity, security, parsing, and isolation. Fix or delete flaky tests in the task that notices them.
+- **Verify locally before finishing** (matching CI gates):
   ```sh
+  npx --yes oxlint -D no-shadow -W no-unused-vars bin src web
   node --test --test-concurrency=1 "test/*.test.mjs"
   ```
 - Inspect `git diff` to confirm changes are minimal, properly scoped, and free of accidental artifacts.

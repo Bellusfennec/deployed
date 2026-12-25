@@ -4,15 +4,13 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { FailureLimiter, parseCookies, Sessions, verifyPassword } from './auth.mjs';
-import { ID, readRawConfig, saveRawConfig } from './config.mjs';
+import { readRawConfig, saveRawConfig } from './config.mjs';
 import { nextRun, validateCron } from './cron.mjs';
-import { checkConfigWritable, diagnoseAll } from './doctor.mjs';
 import { readEnvDocument, saveEnvFile, serializeEnvEntries } from './env-editor.mjs';
-import { applyMaintenanceToNginx, discoverNginxConfigs, maintenancePaths, removeMaintenanceFromNginx, renderNginxSnippet, resolveHtmlContent } from './maintenance.mjs';
 import { getDiskBreakdown } from './monitor.mjs';
-import { currentRelease } from './release-fs.mjs';
 import { Conflict, NotFound } from './scheduler.mjs';
 import { FINISHED } from './run.mjs';
+import { handleDoctorAndConfigRoutes, handleJobAndFleetRoutes, handleMaintenanceRoutes } from './server-routes.mjs';
 import { BADGE_COLORS, renderBadgeSvg } from './status-page.mjs';
 import { controlUnit, getUnitJournal, getUnitStatus, readLogFile, resolveLogs, resolveUnits, streamLogFile, streamUnitJournal } from './units.mjs';
 
@@ -20,6 +18,8 @@ const COOKIE = 'deployed_session';
 const FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/modals.js': ['modals.js', 'text/javascript; charset=utf-8'],
+  '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
   '/views.js': ['views.js', 'text/javascript; charset=utf-8'],
   '/log-analysis.js': ['log-analysis.js', 'text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js', 'text/javascript; charset=utf-8'],
@@ -394,26 +394,23 @@ export function createApp({
     if (path === '/api/daemon/log' && method === 'GET') {
       return json(res, 200, { lines: daemonLog ? daemonLog.list() : [] });
     }
-    if (path === '/api/doctor' && method === 'GET') {
-      return json(res, 200, await diagnoseAll(state.config, { configPath, binPath }));
-    }
-    if (path === '/api/doctor/fix' && method === 'POST') {
-      if (!onDoctorFix) throw new HttpError(403, 'doctor fix disabled');
-      try {
-        const out = await onDoctorFix();
-        return json(res, 200, {
-          ok: true,
-          restarting: Boolean(out?.needsRestart),
-          output: out?.output || '',
-          report: await diagnoseAll(state.config, { configPath, binPath }),
-        });
-      } catch (err) {
-        const extra = {};
-        if (err?.code) extra.code = err.code;
-        if (err?.fixCommand) extra.fixCommand = err.fixCommand;
-        throw new HttpError(400, err.message, Object.keys(extra).length ? extra : null);
-      }
-    }
+    const routeCtx = {
+      configPath,
+      binPath,
+      state,
+      scheduler,
+      jobScheduler,
+      fleetManager,
+      onConfigReload,
+      onDoctorFix,
+      streamJobRun,
+      readBody,
+      json,
+      send,
+      HttpError,
+      maxConfigBody: MAX_CONFIG_BODY,
+    };
+    if (await handleDoctorAndConfigRoutes(req, res, path, method, url, routeCtx)) return;
 
     if (path === '/api/monitor/summary' && method === 'GET') {
       if (!monitor) return json(res, 200, { level: 'muted', text: 'monitor off', ms: null, title: '' });
@@ -448,11 +445,11 @@ export function createApp({
     if (path === '/api/fleet/test' && method === 'POST') {
       const body = await readBody(req);
       const rawUrl = String(body?.url ?? '').trim().replace(/\/+$/u, '');
-      const token = String(body?.token ?? '').trim();
+      const nodeToken = String(body?.token ?? '').trim();
       if (!/^https?:\/\//iu.test(rawUrl)) return json(res, 200, { ok: false, error: 'URL must start with http:// or https://' });
       const t0 = Date.now();
       const headers = { 'X-Requested-With': 'deployed' };
-      if (token) headers.Authorization = `Bearer ${token}`;
+      if (nodeToken) headers.Authorization = `Bearer ${nodeToken}`;
       try {
         const sumRes = await fetch(`${rawUrl}/api/monitor/summary`, { headers, signal: AbortSignal.timeout(6000) });
         if (!sumRes.ok) return json(res, 200, { ok: false, ms: Date.now() - t0, error: `HTTP ${sumRes.status}` });
@@ -568,75 +565,7 @@ export function createApp({
       if (!jobScheduler) return json(res, 200, []);
       return json(res, 200, await jobScheduler.list());
     }
-    const jobMatch = /^\/api\/jobs\/([a-z0-9-]+)(?:\/(run|cancel)|\/runs\/([0-9a-f-]+)(?:\/(log|stream))?)?$/u.exec(path);
-    if (jobMatch) {
-      if (!jobScheduler) throw new HttpError(404, 'jobs disabled');
-      const [, jobId, action, runId, sub] = jobMatch;
-      try {
-        if (action === 'run' && method === 'POST') return json(res, 202, await jobScheduler.runNow(jobId));
-        if (action === 'cancel' && method === 'POST') {
-          jobScheduler.cancel(jobId);
-          return json(res, 202, { ok: true });
-        }
-        if (method !== 'GET') throw new HttpError(405, 'use GET');
-        if (!runId) return json(res, 200, await jobScheduler.detail(jobId));
-        if (sub === 'stream') return streamJobRun(req, res, jobId, runId, url);
-        if (sub === 'log') return json(res, 200, await jobScheduler.readLog(jobId, runId, Number(url.searchParams.get('from')) || 0));
-        const run = await jobScheduler.loadRun(jobId, runId);
-        if (!run) throw new HttpError(404, 'no such job run');
-        return json(res, 200, run);
-      } catch (err) {
-        if (err instanceof HttpError) throw err;
-        if (err.code === 'CONFLICT') throw new HttpError(409, err.message);
-        if (/^no job/u.test(err.message)) throw new HttpError(404, err.message);
-        throw err;
-      }
-    }
-
-    // Multi-server Fleet (#10)
-    if (path === '/api/fleet' && method === 'GET') {
-      if (!fleetManager) return json(res, 200, { ts: new Date().toISOString(), totals: { nodes: 0, online: 0, offline: 0, degraded: 0, projects: 0 }, nodes: [] });
-      return json(res, 200, await fleetManager.getSnapshot());
-    }
-    if (path === '/api/fleet/refresh' && method === 'POST') {
-      if (!fleetManager) throw new HttpError(404, 'fleet disabled');
-      return json(res, 200, await fleetManager.pollNow());
-    }
-
-    if (path === '/api/config') {
-      if (!configPath || state.config.ui?.allowConfigEdit === false) {
-        throw new HttpError(403, 'config editor disabled');
-      }
-      if (method === 'GET') {
-        const perm = await checkConfigWritable(configPath);
-        return json(res, 200, {
-          config: await readRawConfig(configPath),
-          path: configPath,
-          writable: perm.ok,
-          fixCommand: perm.fix,
-        });
-      }
-      if (method === 'PUT') {
-        const rawBody = await readBody(req, MAX_CONFIG_BODY);
-        const nextRaw = rawBody?.config ?? rawBody;
-        try {
-          const nextConfig = await saveRawConfig(configPath, nextRaw, dirname(resolve(configPath)));
-          state.config = nextConfig;
-          state.passwordHash = nextConfig.auth?.passwordHash ?? null;
-          if (onConfigReload) await onConfigReload(nextConfig);
-          return json(res, 200, { ok: true });
-        } catch (err) {
-          if (err?.code === 'EACCES' || err?.code === 'EPERM') {
-            throw new HttpError(403, err.message, {
-              code: err.code,
-              fixCommand: `sudo deployed doctor --fix --config ${resolve(configPath)}`,
-            });
-          }
-          throw new HttpError(400, err.message);
-        }
-      }
-      throw new HttpError(405, 'method not allowed');
-    }
+    if (await handleJobAndFleetRoutes(req, res, path, method, url, routeCtx)) return;
 
     if (path === '/api/projects' && method === 'GET') return json(res, 200, await scheduler.list());
     const actionMatch = /^\/api\/projects\/([a-z0-9-]+)\/actions\/([a-z0-9-]+)$/u.exec(path);
@@ -730,148 +659,7 @@ export function createApp({
       await scheduler.setPaused(id, false);
       return json(res, 200, { ok: true, autoDeploy: enabled });
     }
-    const maintMatch = /^\/api\/projects\/([a-z0-9-]+)\/maintenance(?:\/(preview|nginx|nginx\/apply|nginx\/remove))?$/u.exec(path);
-    if (maintMatch) {
-      const [, id, sub] = maintMatch;
-      if (!sub && method === 'POST') {
-        scheduler.project(id);
-        const body = await readBody(req);
-        const status = await scheduler.setMaintenance(id, Boolean(body?.active));
-        return json(res, 200, status);
-      }
-      if (sub === 'preview' && method === 'GET') {
-        let proj = null;
-        try {
-          proj = scheduler.project(id);
-        } catch (err) {
-          if (!(err instanceof NotFound) || !ID.test(id)) throw err;
-          proj = {
-            id,
-            name: id,
-            strategy: 'command',
-            workdir: null,
-            release: {},
-            maintenance: {
-              enabled: true,
-              dir: join(state.config.dataDir, 'maintenance'),
-              title: '',
-              message: '',
-              retryAfterSec: 30,
-              htmlFile: null,
-            },
-          };
-        }
-        const retryParam = url.searchParams.get('retryAfterSec');
-        const retryNum = retryParam !== null ? Number(retryParam) : null;
-        const overrideMaint = {
-          ...(proj.maintenance ?? {}),
-          ...(url.searchParams.has('title') ? { title: url.searchParams.get('title').slice(0, 120) } : {}),
-          ...(url.searchParams.has('message') ? { message: url.searchParams.get('message').slice(0, 500) } : {}),
-          ...(url.searchParams.has('htmlFile') ? { htmlFile: url.searchParams.get('htmlFile').trim() || null } : {}),
-          ...(url.searchParams.has('dir') && url.searchParams.get('dir').trim() ? { dir: url.searchParams.get('dir').trim() } : {}),
-          ...(retryNum !== null && Number.isInteger(retryNum) && retryNum >= 5 && retryNum <= 3600 ? { retryAfterSec: retryNum } : {}),
-        };
-        const mergedProj = { ...proj, maintenance: overrideMaint };
-        const projectDir = proj.strategy === 'releases'
-          ? (await currentRelease(proj)) || proj.release?.dir
-          : proj.workdir;
-        const resolved = await resolveHtmlContent(mergedProj, { projectDir, lang: state.config.ui?.lang ?? 'en' });
-        return send(res, 200, resolved.html, {
-          'content-type': 'text/html; charset=utf-8',
-          'cache-control': 'no-store',
-          'content-security-policy':
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'",
-        });
-      }
-      if (sub === 'nginx' && method === 'GET') {
-        let proj = null;
-        try {
-          proj = scheduler.project(id);
-        } catch (err) {
-          if (!(err instanceof NotFound) || !ID.test(id)) throw err;
-          proj = {
-            id,
-            name: id,
-            maintenance: {
-              dir: join(state.config.dataDir, 'maintenance'),
-              retryAfterSec: 30,
-            },
-          };
-        }
-        const retryParam = url.searchParams.get('retryAfterSec');
-        const retryNum = retryParam !== null ? Number(retryParam) : null;
-        const overrideMaint = {
-          ...(proj.maintenance ?? {}),
-          ...(url.searchParams.has('dir') && url.searchParams.get('dir').trim() ? { dir: url.searchParams.get('dir').trim() } : {}),
-          ...(retryNum !== null && Number.isInteger(retryNum) && retryNum >= 5 && retryNum <= 3600 ? { retryAfterSec: retryNum } : {}),
-        };
-        const mergedProj = { ...proj, maintenance: overrideMaint };
-        const configs = await discoverNginxConfigs(mergedProj);
-        return json(res, 200, {
-          ok: true,
-          snippet: renderNginxSnippet(mergedProj),
-          paths: maintenancePaths(mergedProj),
-          configs,
-        });
-      }
-      if (sub === 'nginx/remove' && method === 'POST') {
-        const proj = scheduler.project(id);
-        const body = await readBody(req);
-        const nginxConfigPath = typeof body?.configPath === 'string' && body.configPath.trim() ? body.configPath.trim() : null;
-        try {
-          const result = await removeMaintenanceFromNginx(proj, {
-            configPath: nginxConfigPath,
-            dataDir: state.config.dataDir,
-            appConfigPath: configPath,
-            binPath,
-            nodePath: process.execPath,
-          });
-          return json(res, 200, result);
-        } catch (err) {
-          const extra = {};
-          if (err?.code) extra.code = err.code;
-          if (err?.fixCommand) extra.fixCommand = err.fixCommand;
-          const status = err?.code === 'EACCES' || err?.code === 'EPERM' || err?.code === 'SUDOERS_REQUIRED' ? 403 : 400;
-          throw new HttpError(status, err.message, Object.keys(extra).length ? extra : null);
-        }
-      }
-      if (sub === 'nginx/apply' && method === 'POST') {
-        const proj = scheduler.project(id);
-        const body = await readBody(req);
-        const retryNum = body?.retryAfterSec !== undefined ? Number(body.retryAfterSec) : null;
-        const overrideMaint = {
-          ...(proj.maintenance ?? {}),
-          ...(typeof body?.dir === 'string' && body.dir.trim() ? { dir: body.dir.trim() } : {}),
-          ...(retryNum !== null && Number.isInteger(retryNum) && retryNum >= 5 && retryNum <= 3600 ? { retryAfterSec: retryNum } : {}),
-        };
-        const mergedProj = { ...proj, maintenance: overrideMaint };
-        let nginxConfigPath = typeof body?.configPath === 'string' && body.configPath.trim() ? body.configPath.trim() : null;
-        if (!nginxConfigPath) {
-          const configs = await discoverNginxConfigs(mergedProj);
-          if (configs.length === 0) {
-            throw new HttpError(400, 'No nginx site config with "location / {" found on this server');
-          }
-          nginxConfigPath = configs[0].path;
-        }
-        try {
-          const result = await applyMaintenanceToNginx(mergedProj, {
-            configPath: nginxConfigPath,
-            dataDir: state.config.dataDir,
-            appConfigPath: configPath,
-            binPath,
-            nodePath: process.execPath,
-          });
-          return json(res, 200, result);
-        } catch (err) {
-          const extra = {};
-          if (err?.code) extra.code = err.code;
-          if (err?.fixCommand) extra.fixCommand = err.fixCommand;
-          const status = err?.code === 'EACCES' || err?.code === 'EPERM' || err?.code === 'SUDOERS_REQUIRED' ? 403 : 400;
-          throw new HttpError(status, err.message, Object.keys(extra).length ? extra : null);
-        }
-      }
-      throw new HttpError(405, 'method not allowed');
-    }
+    if (await handleMaintenanceRoutes(req, res, path, method, url, routeCtx)) return;
     const m = /^\/api\/projects\/([a-z0-9-]+)(?:\/(deploy|cancel|rollback|pause)|\/(timings|pending|refs)|\/runs\/([0-9a-f-]+)(?:\/(log|stream)|\/steps\/(\d+)\/log)?)?$/u.exec(path);
     if (!m) throw new HttpError(404, 'not found');
     const [, id, action, subFlag, runId, sub, stepIdx] = m;

@@ -415,7 +415,7 @@ export function diagnose({
   checksById,
   project = null,
   globalConfig = {},
-  tls = null,
+  tls: tlsInfo = null,
   host = null,
   deployActive = false,
 }) {
@@ -562,15 +562,15 @@ export function diagnose({
 
   // 4. TLS
   const warnDays = mon?.tls?.warnDays ?? globalConfig.tlsWarnDays ?? 14;
-  if (tls && tls.days != null) {
-    if (tls.days < 0) {
-      return { level: 'bad', title: `TLS certificate expired for ${tls.cn}`, detail: `Expired ${tls.expires}.`, tags: ['tls'] };
+  if (tlsInfo && tlsInfo.days != null) {
+    if (tlsInfo.days < 0) {
+      return { level: 'bad', title: `TLS certificate expired for ${tlsInfo.cn}`, detail: `Expired ${tlsInfo.expires}.`, tags: ['tls'] };
     }
-    if (warnDays > 0 && tls.days <= warnDays) {
+    if (warnDays > 0 && tlsInfo.days <= warnDays) {
       return {
         level: 'warn',
-        title: `TLS certificate expiring soon for ${tls.cn} (${tls.days}d left)`,
-        detail: `Valid until ${tls.expires}.`,
+        title: `TLS certificate expiring soon for ${tlsInfo.cn} (${tlsInfo.days}d left)`,
+        detail: `Valid until ${tlsInfo.expires}.`,
         tags: ['tls'],
       };
     }
@@ -614,11 +614,13 @@ export class Monitor {
   #timer = null;
   #probing = null;
   #stopped = false;
+  #say = () => {};
   storageWarn = '';
 
-  constructor({ config, scheduler, dataDir }) {
+  constructor({ config, scheduler, dataDir, log = () => {} }) {
     this.#config = config;
     this.#scheduler = scheduler;
+    this.#say = log;
     this.#path = join(dataDir, 'monitor.jsonl');
     this.#loadHistory();
   }
@@ -683,10 +685,12 @@ export class Monitor {
     } else if (!this.#stopped) {
       if (this.#probing) {
         this.#probing.finally(() => {
-          if (!this.#stopped && this.#config.monitor?.enabled) this.probeOnce().catch(() => {});
+          if (!this.#stopped && this.#config.monitor?.enabled) {
+            this.probeOnce().catch((err) => this.#say(`monitor probe error: ${err.message}`));
+          }
         });
       } else {
-        this.probeOnce().catch(() => {});
+        this.probeOnce().catch((err) => this.#say(`monitor probe error: ${err.message}`));
       }
     }
   }

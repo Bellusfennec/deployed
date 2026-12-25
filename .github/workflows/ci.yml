@@ -19,5 +19,9 @@ jobs:
           for f in bin/*.mjs src/*.mjs web/*.js test/*.mjs; do
             node --check "$f"
           done
+      - name: ShellCheck
+        run: shellcheck scripts/*.sh
+      - name: Static lint (oxlint)
+        run: npx --yes oxlint -D no-shadow -W no-unused-vars bin src web
       - name: Run tests
         run: npm test

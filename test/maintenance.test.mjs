@@ -637,6 +637,26 @@ test('applyMaintenanceToNginx falls back to sudo -n on EACCES and reports SUDOER
   }
 });
 
+test('CLI maintenance-nginx rejects unknown actions, duplicate flags, unknown flags, bad project ids, and relative paths', async () => {
+  const binPath = join(process.cwd(), 'bin', 'deployed.mjs');
+  const badCases = [
+    ['foo'],
+    ['apply', '--config', '/etc/deployed/deployed.json', '--project', 'app', '--nginx-config', '/etc/nginx/a', '--config', '/tmp/evil.json'],
+    ['apply', '--evil', '1'],
+    ['apply', '--config', '/etc/deployed/deployed.json', '--project', '../bad', '--nginx-config', '/etc/nginx/a'],
+    ['apply', '--config', '/etc/deployed/deployed.json', '--project', 'app', '--nginx-config', 'sites-available/a'],
+  ];
+  for (const args of badCases) {
+    await assert.rejects(
+      () => execFileAsync(process.execPath, [binPath, 'maintenance-nginx', ...args], { timeout: 5000, windowsHide: true }),
+      (err) => {
+        assert.equal(err.code, 2, `Expected exit code 2 for args ${args.join(' ')}, got ${err.code}`);
+        return true;
+      },
+    );
+  }
+});
+
 test('pipeline resolves relative step.cwd against project workdir', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'deployed-cwd-'));
   const repoDir = join(dir, 'repo');

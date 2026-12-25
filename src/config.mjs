@@ -699,7 +699,7 @@ export function normalizeConfig(raw, baseDir = process.cwd()) {
   }
   const projects = (raw.projects ?? []).map((p, i) => project(p, i, problems, abs, defaultMaintenanceDir)).filter(Boolean);
   const ids = projects.map((p) => p.id);
-  for (const id of new Set(ids.filter((id, i) => ids.indexOf(id) !== i))) {
+  for (const id of new Set(ids.filter((pid, i) => ids.indexOf(pid) !== i))) {
     problems.push(`projects: duplicate id "${id}"`);
   }
   // The page can live under a path of a shared domain (e.g. "/deploy"); '' means the site's root.
