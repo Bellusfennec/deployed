@@ -22,11 +22,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.settings-box {
-  max-width: 1120px;
-  width: 100%;
-}
-
 /* Crisp keyboard focus ring matching terminal borders */
 button:focus-visible,
 a:focus-visible,
