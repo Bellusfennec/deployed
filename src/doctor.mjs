@@ -939,7 +939,7 @@ export async function runWebDoctorFix(configPath, { binPath, nodePath = process.
     return { ok: true, needsRestart, output };
   } catch (err) {
     const msg = String(err.stderr || err.message || 'fix failed').trim();
-    if (/password is required|not allowed|a password/iu.test(msg)) {
+    if (/password is required|not allowed|a password|afraid i can't do that|may not run sudo/iu.test(msg)) {
       const fixCommand = `sudo deployed doctor --fix --config ${resolve(configPath)}`;
       const wrapped = new Error(`Run once on server to enable web fix: ${fixCommand}`);
       wrapped.code = 'SUDOERS_REQUIRED';

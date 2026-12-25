@@ -743,7 +743,7 @@ async function rewriteNginxConfig(
           return { ok: true, configPath: resolvedTarget, realPath: realTarget, backupPath, reloaded: true, viaSudo: true };
         } catch (sudoErr) {
           const msg = `${sudoErr?.stderr ?? ''} ${sudoErr?.message ?? ''}`.trim();
-          if (/password is required|not allowed|a password/iu.test(msg)) {
+          if (/password is required|not allowed|a password|afraid i can't do that|may not run sudo/iu.test(msg)) {
             const wrapped = new Error(
               `Permission denied writing ${realTarget}. Run once on server to enable 1-click nginx setup: ${fixCommand}`,
               { cause: err },

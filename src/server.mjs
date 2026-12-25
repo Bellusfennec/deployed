@@ -817,10 +817,10 @@ export function createApp({
       if (sub === 'nginx/remove' && method === 'POST') {
         const proj = scheduler.project(id);
         const body = await readBody(req);
-        const configPath = typeof body?.configPath === 'string' && body.configPath.trim() ? body.configPath.trim() : null;
+        const nginxConfigPath = typeof body?.configPath === 'string' && body.configPath.trim() ? body.configPath.trim() : null;
         try {
           const result = await removeMaintenanceFromNginx(proj, {
-            configPath,
+            configPath: nginxConfigPath,
             dataDir: state.config.dataDir,
             appConfigPath: configPath,
             binPath,
@@ -845,17 +845,17 @@ export function createApp({
           ...(retryNum !== null && Number.isInteger(retryNum) && retryNum >= 5 && retryNum <= 3600 ? { retryAfterSec: retryNum } : {}),
         };
         const mergedProj = { ...proj, maintenance: overrideMaint };
-        let configPath = typeof body?.configPath === 'string' && body.configPath.trim() ? body.configPath.trim() : null;
-        if (!configPath) {
+        let nginxConfigPath = typeof body?.configPath === 'string' && body.configPath.trim() ? body.configPath.trim() : null;
+        if (!nginxConfigPath) {
           const configs = await discoverNginxConfigs(mergedProj);
           if (configs.length === 0) {
             throw new HttpError(400, 'No nginx site config with "location / {" found on this server');
           }
-          configPath = configs[0].path;
+          nginxConfigPath = configs[0].path;
         }
         try {
           const result = await applyMaintenanceToNginx(mergedProj, {
-            configPath,
+            configPath: nginxConfigPath,
             dataDir: state.config.dataDir,
             appConfigPath: configPath,
             binPath,
