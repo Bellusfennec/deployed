@@ -205,7 +205,7 @@ export function openNginxSnippetModal(projectId, overrides = null) {
   const bodyEl = h('div', { class: 'modal-body' }, h('div', { class: 'muted small' }, 'Loading…'));
   const modal = h(
     'div',
-    { class: 'modal-box', onclick: (e) => e.stopPropagation() },
+    { class: 'modal-card modal-wide', onclick: (e) => e.stopPropagation() },
     h(
       'div',
       { class: 'modal-head' },
@@ -687,4 +687,172 @@ export function openDiskModal() {
     .catch((err) => {
       listEl.replaceChildren(h('p', { class: 'toast-error' }, err.message));
     });
+}
+
+/** Confirmation modal for updating deployed itself, showing current → target version and commits. */
+export function openSelfUpdateModal() {
+  const existing = document.querySelector('.modal-backdrop.self-update-modal');
+  if (existing) existing.remove();
+  const backdrop = h('div', { class: 'modal-backdrop self-update-modal' });
+  const onEsc = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  const close = () => {
+    document.removeEventListener('keydown', onEsc);
+    backdrop.remove();
+  };
+  document.addEventListener('keydown', onEsc);
+
+  const bodyEl = h('div', { class: 'modal-body' }, h('div', { class: 'muted small' }, t('selfUpdateChecking')));
+  const checkBtn = h(
+    'button',
+    { type: 'button', class: 'btn ghost', onclick: () => load(true) },
+    icon('refresh', 'ico-sm'),
+    t('selfUpdateCheckAgain'),
+  );
+  const cancelBtn = h('button', { type: 'button', class: 'btn ghost', onclick: close }, t('cancel'));
+  const confirmBtn = h(
+    'button',
+    { type: 'button', class: 'btn primary', disabled: true },
+    icon('refresh', 'ico-sm'),
+    t('updateBtn'),
+  );
+
+  let currentState = null;
+
+  const renderState = (data) => {
+    currentState = data;
+    const remote = data?.remote || null;
+    const running = data?.running || data?.disk || {};
+    const cur = remote?.current || { version: running.version || '?', hash: running.hash || '' };
+    const latest = remote?.latest || cur;
+    const available = Boolean(remote?.available);
+    const stale = Boolean(data?.stale);
+
+    const compareCard = h(
+      'div',
+      { class: 'ver-compare' },
+      h(
+        'div',
+        { class: 'ver-box' },
+        h('span', { class: 'small muted' }, t('selfUpdateCurrent')),
+        h('strong', { class: 'ver-num mono' }, `v${cur.version || '?'}`),
+        cur.hash ? h('code', { class: 'small muted mono' }, cur.hash) : null,
+      ),
+      h('div', { class: 'ver-arrow', 'aria-hidden': 'true' }, '→'),
+      h(
+        'div',
+        { class: `ver-box${available ? ' is-target' : ''}` },
+        h('span', { class: 'small muted' }, t('selfUpdateTarget')),
+        h('strong', { class: 'ver-num mono' }, `v${latest.version || '?'}`),
+        latest.hash ? h('code', { class: 'small muted mono' }, latest.hash) : null,
+        available
+          ? h('span', { class: 'pill success' }, t('selfUpdateBehind', remote.behind))
+          : stale
+            ? h('span', { class: 'pill failed' }, t('notRestarted'))
+            : h('span', { class: 'pill muted' }, t('selfUpdateUpToDate')),
+      ),
+    );
+
+    const parts = [
+      h(
+        'div',
+        { class: 'self-update-scope' },
+        icon('shieldCheck', 'ico-sm'),
+        h('span', { class: 'small' }, t('selfUpdateScope')),
+      ),
+      compareCard,
+    ];
+
+    if (remote?.error) {
+      parts.push(h('div', { class: 'toast-error small' }, remote.error));
+    }
+
+    if (available && Array.isArray(remote.commits) && remote.commits.length > 0) {
+      parts.push(
+        h(
+          'div',
+          { class: 'ver-commits-wrap' },
+          h('div', { class: 'small muted' }, t('selfUpdateCommits', remote.behind)),
+          h(
+            'ul',
+            { class: 'ver-commits' },
+            ...remote.commits.map((c) =>
+              h(
+                'li',
+                null,
+                h('code', { class: 'mono small' }, c.hash),
+                h('span', { class: 'small' }, c.subject || '—'),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    bodyEl.replaceChildren(...parts);
+    confirmBtn.disabled = !available && !stale;
+    confirmBtn.replaceChildren(
+      icon('refresh', 'ico-sm'),
+      available ? t('selfUpdateConfirm', `v${latest.version}`) : t('updateBtn'),
+    );
+  };
+
+  const load = async (force = false) => {
+    checkBtn.disabled = true;
+    confirmBtn.disabled = true;
+    bodyEl.replaceChildren(
+      h(
+        'div',
+        { class: 'self-update-scope' },
+        icon('shieldCheck', 'ico-sm'),
+        h('span', { class: 'small' }, t('selfUpdateScope')),
+      ),
+      h('div', { class: 'muted small' }, t('selfUpdateChecking')),
+    );
+    try {
+      const data = await api(`self-update/check${force ? '?force=1' : ''}`, { timeoutMs: 20000 });
+      renderState(data);
+    } catch (err) {
+      bodyEl.replaceChildren(h('div', { class: 'toast-error' }, err.message));
+    } finally {
+      checkBtn.disabled = false;
+    }
+  };
+
+  confirmBtn.addEventListener('click', async () => {
+    if (confirmBtn.disabled || !currentState) return;
+    confirmBtn.disabled = true;
+    cancelBtn.disabled = true;
+    checkBtn.disabled = true;
+    confirmBtn.replaceChildren(icon('refresh', 'ico-sm spin'), t('updating'));
+    try {
+      await api('self-update', { method: 'POST', timeoutMs: 65000 });
+      showToast(t('updating'), 'info');
+      setTimeout(() => location.reload(), 2200);
+    } catch (err) {
+      showToast(err.message, 'bad');
+      confirmBtn.disabled = false;
+      cancelBtn.disabled = false;
+      checkBtn.disabled = false;
+      confirmBtn.replaceChildren(icon('refresh', 'ico-sm'), t('updateBtn'));
+    }
+  });
+
+  const card = h(
+    'div',
+    { class: 'modal-card', onclick: (e) => e.stopPropagation() },
+    h(
+      'div',
+      { class: 'modal-head' },
+      h('span', { class: 'k-ico' }, icon('refresh', 'ico-sm'), t('selfUpdateTitle')),
+      h('button', { type: 'button', class: 'btn ghost', onclick: close }, '×'),
+    ),
+    bodyEl,
+    h('div', { class: 'modal-foot' }, checkBtn, h('div', { class: 'k-ico' }, cancelBtn, confirmBtn)),
+  );
+  backdrop.addEventListener('click', close);
+  backdrop.append(card);
+  document.body.append(backdrop);
+  load(true);
 }

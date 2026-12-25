@@ -70,10 +70,14 @@ export async function syntaxCheckAll(root) {
   }
 }
 
+const REMOTE_CHECK_TTL_MS = 10 * 60 * 1000;
+
 export class CodeWatcher {
   #root;
   #running;
   #diskCache = { at: 0, value: null };
+  #remoteCache = { at: 0, value: null };
+  #remoteCheckPromise = null;
   #timer = null;
   #seenMtimes = new Map();
   #stopped = false;
@@ -104,9 +108,87 @@ export class CodeWatcher {
     }
   }
 
+  async checkRemoteUpdate({ force = false } = {}) {
+    if (!force && this.#remoteCache.value && Date.now() - this.#remoteCache.at < REMOTE_CHECK_TTL_MS) {
+      return this.#remoteCache.value;
+    }
+    if (this.#remoteCheckPromise) return this.#remoteCheckPromise;
+
+    const run = async () => {
+      const current = await getCodeVersion(this.#root);
+      const checkedAt = new Date().toISOString();
+      const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+      const git = (...args) =>
+        execFileAsync('git', ['-c', `safe.directory=${this.#root}`, '-C', this.#root, ...args], {
+          timeout: 15_000,
+          windowsHide: true,
+          env: gitEnv,
+        });
+
+      let base = '1.0';
+      try {
+        const pkg = JSON.parse(readFileSync(join(this.#root, 'package.json'), 'utf8'));
+        const m = /^(\d+\.\d+)/u.exec(pkg.version || '');
+        if (m) base = m[1];
+      } catch {
+        /* default 1.0 */
+      }
+
+      try {
+        await git('fetch', '--quiet');
+        let upstream = '@{u}';
+        try {
+          await git('rev-parse', '--verify', upstream);
+        } catch {
+          upstream = 'origin/main';
+          await git('rev-parse', '--verify', upstream);
+        }
+        const [{ stdout: behindOut }, { stdout: curCountOut }, { stdout: latestHashOut }] = await Promise.all([
+          git('rev-list', '--count', `HEAD..${upstream}`),
+          git('rev-list', '--count', 'HEAD'),
+          git('log', '-1', '--format=%h', upstream),
+        ]);
+        const behind = Number(behindOut.trim()) || 0;
+        const curCount = Number(curCountOut.trim()) || 0;
+        const latestHash = latestHashOut.trim();
+        let commits = [];
+        if (behind > 0) {
+          const { stdout: logOut } = await git('log', '--format=%h%x09%s', '-n', '8', `HEAD..${upstream}`);
+          commits = logOut
+            .split(/\r?\n/u)
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line) => {
+              const tab = line.indexOf('\t');
+              return tab === -1 ? { hash: line, subject: '' } : { hash: line.slice(0, tab), subject: line.slice(tab + 1) };
+            });
+        }
+        const latest = behind > 0
+          ? { version: `${base}.${curCount + behind}`, hash: latestHash }
+          : { version: current.version, hash: current.hash };
+        const value = { checkedAt, available: behind > 0, behind, current, latest, commits, error: null };
+        this.#remoteCache = { at: Date.now(), value };
+        return value;
+      } catch (err) {
+        const msg = String(err?.stderr || err?.message || 'failed to check updates').trim().slice(0, 200);
+        const value = { checkedAt, available: false, behind: 0, current, latest: current, commits: [], error: msg };
+        this.#remoteCache = { at: Date.now(), value };
+        return value;
+      }
+    };
+
+    this.#remoteCheckPromise = run().finally(() => {
+      this.#remoteCheckPromise = null;
+    });
+    return this.#remoteCheckPromise;
+  }
+
   async getStatus() {
     if (Date.now() - this.#diskCache.at > 10_000 || !this.#diskCache.value) {
       this.#diskCache = { at: Date.now(), value: await getCodeVersion(this.#root) };
+    }
+    if (!this.#remoteCheckPromise && (!this.#remoteCache.value || Date.now() - this.#remoteCache.at >= REMOTE_CHECK_TTL_MS)) {
+      this.checkRemoteUpdate().catch(() => {});
     }
     const diskSha = computeCodeSha(this.#root);
     const stale = diskSha !== this.#running.sha;
@@ -114,6 +196,7 @@ export class CodeWatcher {
       running: { ...this.#running },
       disk: { ...this.#diskCache.value, sha: diskSha },
       stale,
+      remote: this.#remoteCache.value,
     };
   }
 

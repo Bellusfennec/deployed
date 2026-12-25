@@ -380,6 +380,16 @@ export function createApp({
       });
     }
 
+    if (path === '/api/self-update/check' && method === 'GET') {
+      if (!onSelfUpdate || state.config.selfUpdate?.allowWebUpdate === false) {
+        throw new HttpError(403, 'self-update disabled');
+      }
+      if (!versionWatcher) throw new HttpError(404, 'version watcher unavailable');
+      const force = url.searchParams.get('force') === '1';
+      const remote = await versionWatcher.checkRemoteUpdate({ force });
+      return json(res, 200, { ...(await versionWatcher.getStatus()), remote });
+    }
+
     if (path === '/api/self-update' && method === 'POST') {
       if (!onSelfUpdate || state.config.selfUpdate?.allowWebUpdate === false) {
         throw new HttpError(403, 'self-update disabled');

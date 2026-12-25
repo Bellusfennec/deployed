@@ -3,7 +3,7 @@ import { fmtDateTime, fmtNowTime, fmtRelative, fmtSec, fmtTime, getLang, setLang
 import { icon } from './icons.js';
 import { analyzeRunLog, computeRunProgress } from './log-analysis.js';
 import { createWowStage, renderMonitor } from './monitor.js';
-import { initModals, openDeployRefModal, openDiskModal, openEnvEditorModal, openNginxSnippetModal } from './modals.js';
+import { initModals, openDeployRefModal, openDiskModal, openEnvEditorModal, openNginxSnippetModal, openSelfUpdateModal } from './modals.js';
 import { settingsView } from './settings.js';
 import {
   archiveRunBanner,
@@ -494,25 +494,13 @@ function loginView() {
 
 function buildHeader({ projectId, activeTab, signedIn }) {
   clearHeaderTimers();
-  const verEl = h('small', { class: 'ver-chip' });
-  const updateBtn = h('button', {
-    class: 'btn ghost',
+  const verEl = h('button', {
+    class: 'ver-chip',
     type: 'button',
-    hidden: true,
-    onclick: async () => {
-      updateBtn.disabled = true;
-      updateBtn.replaceChildren(icon('refresh', 'ico-sm spin'), t('updating'));
-      try {
-        await api('self-update', { method: 'POST' });
-        showToast(t('updating'), 'info');
-        setTimeout(() => location.reload(), 2000);
-      } catch (err) {
-        showToast(err.message, 'bad');
-        updateBtn.replaceChildren(icon('refresh', 'ico-sm'), t('updateBtn'));
-        updateBtn.disabled = false;
-      }
+    onclick: () => {
+      if (meta?.allowWebUpdate) openSelfUpdateModal();
     },
-  }, icon('refresh', 'ico-sm'), t('updateBtn'));
+  });
 
   const projects = meta?.projects ?? [];
   const projBox = h('span', { class: 'proj-pills' });
@@ -646,7 +634,6 @@ function buildHeader({ projectId, activeTab, signedIn }) {
     { class: 'top' },
     h('a', { class: 'brand', href: `#/p/${projectId}` }, icon('brand', 'ico-brand'), meta?.ui?.title || 'deployed'),
     verEl,
-    updateBtn,
     projBox,
     hdrSep,
     tabs,
@@ -684,10 +671,29 @@ function buildHeader({ projectId, activeTab, signedIn }) {
       if (!v) return;
       const d = v.disk || {};
       const r = v.running || {};
-      verEl.replaceChildren(document.createTextNode(`v${d.version || r.version}`));
-      if (v.stale) verEl.append(' · ', h('span', { class: 'bad' }, t('notRestarted')));
-      verEl.title = `disk: v${d.version} ${d.hash}\nrunning: v${r.version} ${r.hash} (pid ${r.pid}, ${fmtDateTime(r.started)})`;
-      updateBtn.hidden = !m.allowWebUpdate;
+      const curVer = d.version || r.version;
+      const remote = v.remote;
+      verEl.classList.toggle('is-interactive', Boolean(m.allowWebUpdate));
+      verEl.disabled = !m.allowWebUpdate;
+      verEl.replaceChildren(document.createTextNode(`v${curVer}`));
+      if (v.stale) {
+        verEl.append(' ', h('span', { class: 'ver-update-hint is-stale' }, t('notRestarted')));
+      } else if (m.allowWebUpdate && remote?.available && remote.latest?.version) {
+        verEl.append(
+          ' ',
+          h(
+            'span',
+            { class: 'ver-update-hint' },
+            h('i', { class: 'dot ok' }),
+            `↑ v${remote.latest.version}`,
+          ),
+        );
+      }
+      if (m.allowWebUpdate && remote?.available && remote.latest?.version) {
+        verEl.title = t('selfUpdateHintTooltip', `v${curVer}`, `v${remote.latest.version}`, remote.behind);
+      } else {
+        verEl.title = `disk: v${d.version} ${d.hash}\nrunning: v${r.version} ${r.hash} (pid ${r.pid}, ${fmtDateTime(r.started)})${m.allowWebUpdate ? `\n${t('selfUpdateClickToCheck')}` : ''}`;
+      }
     } catch {
       /* ignore */
     }
