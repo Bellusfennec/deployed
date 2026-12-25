@@ -573,6 +573,13 @@ main.log-maximized .subnav { display: flex !important; }
   pointer-events: none;
 }
 .toast {
+  pointer-events: auto;
+  user-select: text;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: min(480px, calc(100vw - 36px));
+  word-break: break-word;
   background: var(--surface);
   color: var(--fg);
   border: 1px solid var(--line);
@@ -583,8 +590,29 @@ main.log-maximized .subnav { display: flex !important; }
   animation: fade-slide .16s ease-out;
 }
 .toast.ok { border-color: var(--ok); }
+.toast.warn { border-color: var(--warn); color: var(--warn); }
 .toast.bad { border-color: var(--bad); color: var(--bad); }
 .toast.info { border-color: var(--acc); }
+.toast-msg { flex: 1; min-width: 0; user-select: text; line-height: 1.4; }
+.toast-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.toast-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 2px 5px;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+}
+.toast-btn:hover {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.toast-btn.is-copied { color: var(--ok); }
 .kbd-hint { color: var(--dim); font-size: 11px; }
 .table-wrap { overflow: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }

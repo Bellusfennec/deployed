@@ -185,6 +185,32 @@ export function confirmButton({ label, question, yes, no, onConfirm, key, danger
   return holder;
 }
 
+async function copyTextToClipboard(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fallback below for non-HTTPS contexts */
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function showToast(message, level = 'info') {
   let stack = document.querySelector('.toast-stack');
   if (!stack) {
@@ -192,9 +218,78 @@ export function showToast(message, level = 'info') {
     stack.className = 'toast-stack';
     document.body.append(stack);
   }
-  const el = h('div', { class: `toast ${level}` }, message);
+  const text = String(message ?? '');
+  const isError = level === 'bad';
+  const baseMs = isError ? 10000 : 2800;
+  let timer = null;
+
+  const msgEl = h('span', { class: 'toast-msg' }, text);
+  const el = h('div', { class: `toast ${level}`, role: isError ? 'alert' : 'status' }, msgEl);
+
+  const dismiss = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    el.remove();
+  };
+  const schedule = (ms) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(dismiss, ms);
+  };
+
+  if (isError) {
+    const copyBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'toast-btn',
+        title: t('doctorFixCopy'),
+        'aria-label': t('doctorFixCopy'),
+        onclick: async () => {
+          const ok = await copyTextToClipboard(text);
+          if (!ok) return;
+          copyBtn.classList.add('is-copied');
+          copyBtn.replaceChildren('✓');
+          setTimeout(() => {
+            if (!copyBtn.isConnected) return;
+            copyBtn.classList.remove('is-copied');
+            copyBtn.replaceChildren(icon('copy', 'ico-sm'));
+          }, 1400);
+        },
+      },
+      icon('copy', 'ico-sm'),
+    );
+    const closeBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'toast-btn',
+        'aria-label': 'Close',
+        onclick: dismiss,
+      },
+      '×',
+    );
+    el.append(h('div', { class: 'toast-actions' }, copyBtn, closeBtn));
+  }
+
+  el.addEventListener('mouseenter', () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  });
+  el.addEventListener('focusin', () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  });
+  el.addEventListener('mouseleave', () => schedule(Math.min(baseMs, 3000)));
+  el.addEventListener('focusout', () => schedule(Math.min(baseMs, 3000)));
+
   stack.append(el);
-  setTimeout(() => el.remove(), 2800);
+  schedule(baseMs);
 }
 
 export function pipelineView(run, { now = Date.now(), activeStep = null, onSelectStep = null, projectId = null } = {}) {
