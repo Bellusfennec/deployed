@@ -572,6 +572,71 @@ test('removeMaintenanceFromNginx rolls the page back out and restores the origin
   }
 });
 
+test('applyMaintenanceToNginx falls back to sudo -n on EACCES and reports SUDOERS_REQUIRED when disallowed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'deployed-ngx-sudo-'));
+  try {
+    const cfgPath = join(dir, 'site.conf');
+    await writeFile(cfgPath, 'server {\n    listen 80;\n    location / {\n        proxy_pass http://127.0.0.1:3000;\n    }\n}\n', 'utf8');
+    const project = {
+      id: 'ischool',
+      name: 'iSchool',
+      maintenance: { enabled: true, dir: join(dir, 'maint'), retryAfterSec: 30 },
+    };
+    const eaccesWrite = async (target, content, opts) => {
+      if (target === cfgPath) {
+        const err = new Error(`EACCES: permission denied, open '${target}'`);
+        err.code = 'EACCES';
+        throw err;
+      }
+      await writeFile(target, content, opts);
+    };
+    if (process.platform !== 'win32') {
+      const sudoCalls = [];
+      const res = await applyMaintenanceToNginx(project, {
+        configPath: cfgPath,
+        nginxDirs: [dir],
+        dataDir: dir,
+        writeFileFn: eaccesWrite,
+        appConfigPath: join(dir, 'deployed.json'),
+        binPath: join(dir, 'deployed.mjs'),
+        nodePath: '/usr/bin/node',
+        runExec: async (cmd, args) => {
+          sudoCalls.push([cmd, ...args]);
+          return { stdout: '{}', stderr: '' };
+        },
+      });
+      assert.equal(res.viaSudo, true);
+      assert.equal(sudoCalls[0][0], 'sudo');
+      assert.deepEqual(sudoCalls[0].slice(1, 6), ['-n', '/usr/bin/node', join(dir, 'deployed.mjs'), 'maintenance-nginx', 'apply']);
+    }
+
+    await assert.rejects(
+      () =>
+        applyMaintenanceToNginx(project, {
+          configPath: cfgPath,
+          nginxDirs: [dir],
+          dataDir: dir,
+          writeFileFn: eaccesWrite,
+          appConfigPath: join(dir, 'deployed.json'),
+          binPath: join(dir, 'deployed.mjs'),
+          nodePath: '/usr/bin/node',
+          runExec: async () => {
+            const err = new Error('sudo: a password is required');
+            err.stderr = 'sudo: a password is required';
+            throw err;
+          },
+        }),
+      (err) => {
+        assert.match(err.fixCommand ?? '', /sudo deployed doctor --fix --config /u);
+        assert.ok(err.code === 'SUDOERS_REQUIRED' || err.code === 'EACCES');
+        return true;
+      },
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('pipeline resolves relative step.cwd against project workdir', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'deployed-cwd-'));
   const repoDir = join(dir, 'repo');

@@ -671,6 +671,8 @@ export function extractSudoCommands(config, { configPath = null, binPath = null,
     typeof nodePath === 'string' && nodePath.startsWith('/')
   ) {
     pushEntry('root', `${nodePath} ${binPath} doctor --fix-perms --config ${configPath}`);
+    pushEntry('root', `${nodePath} ${binPath} maintenance-nginx apply --config ${configPath} --project *`);
+    pushEntry('root', `${nodePath} ${binPath} maintenance-nginx remove --config ${configPath} --project *`);
   }
   return entries;
 }

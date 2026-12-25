@@ -219,7 +219,7 @@ export function showToast(message, level = 'info') {
     document.body.append(stack);
   }
   const text = String(message ?? '');
-  const isError = level === 'bad';
+  const isError = level === 'bad' || level === 'error';
   const baseMs = isError ? 10000 : 2800;
   let timer = null;
 

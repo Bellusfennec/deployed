@@ -4907,8 +4907,10 @@ function openNginxSnippetModal(projectId, overrides = null) {
                   },
                   ...configs.map((c) => h('option', { value: c.path, selected: c.path === selectedPath }, formatCfg(c))),
                 );
+          const applyErrBox = h('div', { class: 'perm-banner', hidden: true, style: { marginTop: '10px' } });
           applyBtn.addEventListener('click', async () => {
             applyBtn.disabled = true;
+            applyErrBox.hidden = true;
             applyBtn.lastChild.textContent = t('maintNginxApplying');
             try {
               await api(`projects/${encodeURIComponent(projectId)}/maintenance/nginx/apply`, {
@@ -4922,7 +4924,16 @@ function openNginxSnippetModal(projectId, overrides = null) {
               showToast(t('maintNginxApplied'), 'ok');
               loadNginxModal();
             } catch (err) {
-              showToast(err.message, 'error');
+              if (err?.fixCommand || err?.code === 'SUDOERS_REQUIRED' || err?.code === 'EACCES') {
+                const cmd = err.fixCommand || 'sudo deployed doctor --fix';
+                applyErrBox.hidden = false;
+                applyErrBox.replaceChildren(
+                  h('div', { class: 'perm-banner-head' }, icon('alertTriangle', 'ico-sm'), h('strong', null, t('maintNginxApply'))),
+                  h('div', { class: 'small' }, t('maintNginxSudoersHint')),
+                  renderCommandCopyBar(cmd),
+                );
+              }
+              showToast(err.message, 'bad');
               applyBtn.disabled = false;
               syncSelectedMeta();
             }
@@ -4935,6 +4946,7 @@ function openNginxSnippetModal(projectId, overrides = null) {
               h('div', { class: 'small', style: { display: 'flex', alignItems: 'center', marginBottom: '6px' } }, h('strong', null, t('maintNginxSelectConfig')), badgeEl),
               pickerEl,
               h('div', { class: 'modal-foot', style: { marginTop: '10px', justifyContent: 'flex-start' } }, applyBtn),
+              applyErrBox,
             ),
           );
         } else {
@@ -4989,11 +5001,23 @@ function maintNginxStatus(projectId, overrides = {}, onChange = () => {}) {
                 try {
                   await api(`projects/${encodeURIComponent(projectId)}/maintenance/nginx/remove`, { method: 'POST', body: {} });
                   showToast(t('maintNginxRemoved'), 'ok');
+                  await load();
+                  onChange();
                 } catch (err) {
                   showToast(err.message, 'bad');
+                  await load();
+                  if (err?.fixCommand || err?.code === 'SUDOERS_REQUIRED' || err?.code === 'EACCES') {
+                    const cmd = err.fixCommand || 'sudo deployed doctor --fix';
+                    box.append(
+                      h(
+                        'div',
+                        { class: 'perm-banner', style: { flexBasis: '100%' } },
+                        h('div', { class: 'small' }, t('maintNginxSudoersHint')),
+                        renderCommandCopyBar(cmd),
+                      ),
+                    );
+                  }
                 }
-                await load();
-                onChange();
               },
             },
             t('maintNginxRemove'),
@@ -5024,6 +5048,17 @@ function maintNginxStatus(projectId, overrides = {}, onChange = () => {}) {
                 } catch (err) {
                   showToast(err.message, 'bad');
                   await load();
+                  if (err?.fixCommand || err?.code === 'SUDOERS_REQUIRED' || err?.code === 'EACCES') {
+                    const cmd = err.fixCommand || 'sudo deployed doctor --fix';
+                    box.append(
+                      h(
+                        'div',
+                        { class: 'perm-banner', style: { flexBasis: '100%' } },
+                        h('div', { class: 'small' }, t('maintNginxSudoersHint')),
+                        renderCommandCopyBar(cmd),
+                      ),
+                    );
+                  }
                 }
               },
             },

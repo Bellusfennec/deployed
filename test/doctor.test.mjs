@@ -190,6 +190,8 @@ describe('doctor diagnostics', () => {
       nodePath: '/usr/bin/node',
     });
     assert.ok(cmds.includes('/usr/bin/node /opt/deployed/bin/deployed.mjs doctor --fix-perms --config /etc/deployed/deployed.json'));
+    assert.ok(cmds.includes('/usr/bin/node /opt/deployed/bin/deployed.mjs maintenance-nginx apply --config /etc/deployed/deployed.json --project *'));
+    assert.ok(cmds.includes('/usr/bin/node /opt/deployed/bin/deployed.mjs maintenance-nginx remove --config /etc/deployed/deployed.json --project *'));
     assert.ok(!cmds.some((c) => c.includes(' --fix ')));
   });
 

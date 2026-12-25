@@ -679,7 +679,19 @@ async function defaultRunExec(cmd, args) {
  */
 async function rewriteNginxConfig(
   project,
-  { configPath, nginxDirs = ['/etc/nginx'], dataDir = null, runExec = defaultRunExec, transform, backup = true } = {},
+  {
+    configPath,
+    nginxDirs = ['/etc/nginx'],
+    dataDir = null,
+    runExec = defaultRunExec,
+    writeFileFn = writeFile,
+    action = null,
+    appConfigPath = null,
+    binPath = null,
+    nodePath = process.execPath,
+    transform,
+    backup = true,
+  } = {},
 ) {
   if (!configPath || typeof configPath !== 'string' || !isAbsolute(configPath)) {
     throw new Error('configPath must be an absolute path inside nginx directory');
@@ -704,8 +716,52 @@ async function rewriteNginxConfig(
   await ensureMaintenanceDir(dir, dataDir);
 
   const backupPath = join(dir, `${project.id}.nginx.bak`);
-  if (backup) await writeFile(backupPath, original, { encoding: 'utf8', mode: 0o600 }).catch(() => {});
-  await writeFile(realTarget, updated, 'utf8');
+  if (backup) await writeFileFn(backupPath, original, { encoding: 'utf8', mode: 0o600 }).catch(() => {});
+
+  try {
+    await writeFileFn(realTarget, updated, 'utf8');
+  } catch (err) {
+    if (err?.code === 'EACCES' || err?.code === 'EPERM') {
+      const fixCommand = appConfigPath
+        ? `sudo deployed doctor --fix --config ${resolve(appConfigPath)}`
+        : 'sudo deployed doctor --fix';
+      if (action && appConfigPath && binPath && process.platform !== 'win32') {
+        try {
+          await runExec('sudo', [
+            '-n',
+            nodePath,
+            binPath,
+            'maintenance-nginx',
+            action,
+            '--config',
+            resolve(appConfigPath),
+            '--project',
+            project.id,
+            '--nginx-config',
+            realTarget,
+          ]);
+          return { ok: true, configPath: resolvedTarget, realPath: realTarget, backupPath, reloaded: true, viaSudo: true };
+        } catch (sudoErr) {
+          const msg = `${sudoErr?.stderr ?? ''} ${sudoErr?.message ?? ''}`.trim();
+          if (/password is required|not allowed|a password/iu.test(msg)) {
+            const wrapped = new Error(
+              `Permission denied writing ${realTarget}. Run once on server to enable 1-click nginx setup: ${fixCommand}`,
+              { cause: err },
+            );
+            wrapped.code = 'SUDOERS_REQUIRED';
+            wrapped.fixCommand = fixCommand;
+            throw wrapped;
+          }
+          throw new Error(msg || err.message, { cause: sudoErr });
+        }
+      }
+      const wrapped = new Error(`${err.message} — run on server: ${fixCommand}`, { cause: err });
+      wrapped.code = err.code;
+      wrapped.fixCommand = fixCommand;
+      throw wrapped;
+    }
+    throw err;
+  }
 
   const execWithSudoFallback = async (cmd, args) => {
     try {
@@ -722,7 +778,7 @@ async function rewriteNginxConfig(
   try {
     await execWithSudoFallback('nginx', ['-t']);
   } catch (err) {
-    await writeFile(realTarget, original, 'utf8');
+    await writeFileFn(realTarget, original, 'utf8');
     const detail = (err.stderr || err.message || 'nginx -t failed').trim();
     throw new Error(`nginx -t failed (changes rolled back): ${detail}`);
   }
@@ -740,6 +796,7 @@ async function rewriteNginxConfig(
 export function applyMaintenanceToNginx(project, options = {}) {
   return rewriteNginxConfig(project, {
     ...options,
+    action: 'apply',
     transform: (original) => injectMaintenanceIntoNginxConfig(original, project),
   });
 }
@@ -762,6 +819,7 @@ export async function removeMaintenanceFromNginx(project, { configPath = null, d
   for (const path of targets) {
     await rewriteNginxConfig(project, {
       ...options,
+      action: 'remove',
       configPath: path,
       transform: (original) => removeMaintenanceFromNginxConfig(original, project.id),
     });

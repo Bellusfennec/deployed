@@ -819,10 +819,20 @@ export function createApp({
         const body = await readBody(req);
         const configPath = typeof body?.configPath === 'string' && body.configPath.trim() ? body.configPath.trim() : null;
         try {
-          const result = await removeMaintenanceFromNginx(proj, { configPath, dataDir: state.config.dataDir });
+          const result = await removeMaintenanceFromNginx(proj, {
+            configPath,
+            dataDir: state.config.dataDir,
+            appConfigPath: configPath,
+            binPath,
+            nodePath: process.execPath,
+          });
           return json(res, 200, result);
         } catch (err) {
-          throw new HttpError(400, err.message);
+          const extra = {};
+          if (err?.code) extra.code = err.code;
+          if (err?.fixCommand) extra.fixCommand = err.fixCommand;
+          const status = err?.code === 'EACCES' || err?.code === 'EPERM' || err?.code === 'SUDOERS_REQUIRED' ? 403 : 400;
+          throw new HttpError(status, err.message, Object.keys(extra).length ? extra : null);
         }
       }
       if (sub === 'nginx/apply' && method === 'POST') {
@@ -847,10 +857,17 @@ export function createApp({
           const result = await applyMaintenanceToNginx(mergedProj, {
             configPath,
             dataDir: state.config.dataDir,
+            appConfigPath: configPath,
+            binPath,
+            nodePath: process.execPath,
           });
           return json(res, 200, result);
         } catch (err) {
-          throw new HttpError(400, err.message);
+          const extra = {};
+          if (err?.code) extra.code = err.code;
+          if (err?.fixCommand) extra.fixCommand = err.fixCommand;
+          const status = err?.code === 'EACCES' || err?.code === 'EPERM' || err?.code === 'SUDOERS_REQUIRED' ? 403 : 400;
+          throw new HttpError(status, err.message, Object.keys(extra).length ? extra : null);
         }
       }
       throw new HttpError(405, 'method not allowed');

@@ -13,16 +13,17 @@ import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { constants as fsConstants } from 'node:fs';
 import { access, chmod, chown, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { runAdd } from '../src/add.mjs';
 import { hashPassword } from '../src/auth.mjs';
-import { ConfigError, loadConfig, normalizeConfig, readRawConfig, saveRawConfig } from '../src/config.mjs';
+import { ConfigError, ID, loadConfig, normalizeConfig, readRawConfig, saveRawConfig } from '../src/config.mjs';
 import { diagnoseAll, fixAll, runWebDoctorFix } from '../src/doctor.mjs';
 import { JobScheduler } from '../src/cron.mjs';
 import { FleetManager } from '../src/fleet.mjs';
+import { applyMaintenanceToNginx, removeMaintenanceFromNginx } from '../src/maintenance.mjs';
 import { Monitor } from '../src/monitor.mjs';
 import { Scheduler } from '../src/scheduler.mjs';
 import { createApp } from '../src/server.mjs';
@@ -643,6 +644,50 @@ async function runSetPassword(configPath) {
   }
 }
 
+async function runMaintenanceNginx(argv) {
+  const action = argv[0];
+  if (action !== 'apply' && action !== 'remove') {
+    console.error('usage: deployed maintenance-nginx <apply|remove> --config <path> --project <id> --nginx-config <abs-path>');
+    process.exit(2);
+  }
+  const allowed = new Set(['--config', '--project', '--nginx-config']);
+  const opts = {};
+  for (let i = 1; i < argv.length; i += 2) {
+    const flag = argv[i];
+    const val = argv[i + 1];
+    if (!allowed.has(flag) || typeof val !== 'string' || val === '' || Object.hasOwn(opts, flag)) {
+      console.error(`invalid or duplicate argument: ${flag ?? ''}`);
+      process.exit(2);
+    }
+    opts[flag] = val;
+  }
+  const configPath = opts['--config'];
+  const projectId = opts['--project'];
+  const nginxConfigPath = opts['--nginx-config'];
+  if (!configPath || !projectId || !nginxConfigPath) {
+    console.error('missing required flags: --config, --project, --nginx-config');
+    process.exit(2);
+  }
+  if (!ID.test(projectId)) {
+    console.error(`invalid project id: ${projectId}`);
+    process.exit(2);
+  }
+  if (!isAbsolute(nginxConfigPath)) {
+    console.error('--nginx-config must be an absolute path');
+    process.exit(2);
+  }
+  const config = await loadConfig(resolve(configPath));
+  const proj = config.projects.find((p) => p.id === projectId);
+  if (!proj) {
+    console.error(`no project "${projectId}"`);
+    process.exit(1);
+  }
+  const result = action === 'apply'
+    ? await applyMaintenanceToNginx(proj, { configPath: nginxConfigPath, dataDir: config.dataDir, backup: false })
+    : await removeMaintenanceFromNginx(proj, { configPath: nginxConfigPath, dataDir: config.dataDir, backup: false });
+  console.log(JSON.stringify(result));
+}
+
 async function runDoctor(configPath) {
   const absPath = resolve(configPath);
   const config = await loadConfig(absPath);
@@ -835,6 +880,10 @@ async function main() {
   }
   if (command === 'doctor') {
     await runDoctor(configPath);
+    return;
+  }
+  if (command === 'maintenance-nginx') {
+    await runMaintenanceNginx(process.argv.slice(3));
     return;
   }
   if (command !== 'serve' && command !== 'check') {
